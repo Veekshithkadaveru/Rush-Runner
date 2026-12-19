@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Rush Runner</string>
+    <string name="fps_counter">%1$d FPS</string>
+    <string name="fps_pending">— FPS</string>
+</resources>
