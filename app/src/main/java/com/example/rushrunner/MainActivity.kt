@@ -5,7 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import com.example.rushrunner.ui.CoinScreen
+import com.example.rushrunner.ui.ModelPreviewScreen
 import com.example.rushrunner.ui.theme.RushRunnerTheme
 
 class MainActivity : ComponentActivity() {
@@ -15,7 +15,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = systemBarStyle, navigationBarStyle = systemBarStyle)
         setContent {
             RushRunnerTheme {
-                CoinScreen(lifecycle)
+                ModelPreviewScreen(lifecycle)
             }
         }
     }

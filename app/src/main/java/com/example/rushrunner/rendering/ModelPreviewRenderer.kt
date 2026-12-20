@@ -1,9 +1,11 @@
 package com.example.rushrunner.rendering
 
+import android.opengl.Matrix
 import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.MainThread
+import com.google.android.filament.Box
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -22,11 +24,20 @@ import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Utils
 import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlin.math.sin
+
+internal enum class PreviewModel(val assetPath: String) {
+    RUNNER("models/runner.glb"),
+    COIN("models/coin.glb"),
+}
 
 @MainThread
-internal class CoinRenderer(
+internal class ModelPreviewRenderer(
     surfaceView: SurfaceView,
     private val onFpsChanged: (Int?) -> Unit,
 ) : AutoCloseable {
@@ -38,6 +49,10 @@ internal class CoinRenderer(
     private val cameraEntity = entities.create()
     private val camera = engine.createCamera(cameraEntity)
     private val view = engine.createView()
+    private val transforms = engine.transformManager
+    private val runnerPivot = entities.create().also { transforms.create(it) }
+    private val yawMatrix = FloatArray(16)
+    private val assets = surfaceView.context.assets
     private val materials = UbershaderProvider(engine)
     private val assetLoader = AssetLoader(engine, materials, entities)
     private val resourceLoader = ResourceLoader(engine)
@@ -45,22 +60,22 @@ internal class CoinRenderer(
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
 
     private var swapChain: SwapChain? = null
-    private var coin: FilamentAsset? = null
-    private lateinit var animator: Animator
-    private var animationDurationNanos = 0L
+    private val loadedAssets = mutableListOf<FilamentAsset>()
+    private val models = mutableMapOf<PreviewModel, LoadedModel>()
+    private var visibleModel: LoadedModel? = null
+    private var appliedYaw = Float.NaN
     private var skybox: Skybox? = null
     private var ambientLight: IndirectLight? = null
     private val lights = mutableListOf<Int>()
 
     private var active = false
     private var closed = false
-    private var viewportReady = false
+    private var viewportAspect = 0.0
     private var framePosted = false
     private val frameCallback = Choreographer.FrameCallback(::renderFrame)
     private var lastFrameNanos = 0L
-    private var playheadNanos = 0L
     private var fpsSampleStartNanos = 0L
-    private var renderedFrames = 0
+    private var submittedFrames = 0
 
     init {
         try {
@@ -68,20 +83,18 @@ internal class CoinRenderer(
             view.camera = camera
             view.antiAliasing = View.AntiAliasing.FXAA
             view.setShadowingEnabled(false)
-            camera.lookAt(0.0, 0.24, 4.2, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
             camera.setExposure(8.0f, 1.0f / 125.0f, 100.0f)
             lightScene()
-            loadCoin(surfaceView)
             uiHelper.renderCallback = object : UiHelper.RendererCallback {
                 override fun onNativeWindowChanged(surface: Surface) {
                     releaseSurface()
-                    swapChain = engine.createSwapChain(surface)
+                    swapChain = engine.createSwapChain(surface, uiHelper.swapChainFlags)
                     surfaceView.display?.let { displayHelper.attach(renderer, it) }
                 }
 
                 override fun onResized(width: Int, height: Int) {
                     if (width <= 0 || height <= 0) {
-                        viewportReady = false
+                        viewportAspect = 0.0
                         stopFrames()
                         return
                     }
@@ -89,10 +102,8 @@ internal class CoinRenderer(
                     // Drain pending work before rendering into the resized surface.
                     engine.flushAndWait()
                     view.viewport = Viewport(0, 0, width, height)
-                    // Frame the coin against the shorter screen edge in either orientation.
-                    val fovAxis = if (width < height) Camera.Fov.HORIZONTAL else Camera.Fov.VERTICAL
-                    camera.setProjection(52.0, width.toDouble() / height, 0.1, 20.0, fovAxis)
-                    viewportReady = true
+                    viewportAspect = width.toDouble() / height
+                    fitCamera()
                     postFrame()
                 }
 
@@ -102,6 +113,24 @@ internal class CoinRenderer(
         } catch (exception: Exception) {
             close()
             throw exception
+        }
+    }
+
+    fun show(model: PreviewModel, yaw: Float) {
+        if (closed) return
+        if (visibleModel?.kind != model) {
+            val next = models.getOrPut(model) { loadModel(model) }
+            visibleModel?.let { scene.removeEntities(it.entities) }
+            scene.addEntities(next.entities)
+            visibleModel = next
+            fitCamera()
+            stopFrames()
+            postFrame()
+        }
+        if (model == PreviewModel.RUNNER && appliedYaw != yaw) {
+            Matrix.setRotateM(yawMatrix, 0, yaw, 0f, 1f, 0f)
+            transforms.setTransform(transforms.getInstance(runnerPivot), yawMatrix)
+            appliedYaw = yaw
         }
     }
 
@@ -124,10 +153,10 @@ internal class CoinRenderer(
         uiHelper.renderCallback = null
         releaseSurface()
 
-        coin?.let {
-            scene.removeEntities(it.entities)
-            assetLoader.destroyAsset(it)
-        }
+        visibleModel?.let { scene.removeEntities(it.entities) }
+        loadedAssets.forEach(assetLoader::destroyAsset)
+        engine.destroyEntity(runnerPivot)
+        entities.destroy(runnerPivot)
         resourceLoader.destroy()
         assetLoader.destroy()
         materials.destroyMaterials()
@@ -189,23 +218,71 @@ internal class CoinRenderer(
         scene.addEntity(light)
     }
 
-    private fun loadCoin(surfaceView: SurfaceView) {
-        val buffer = surfaceView.context.assets.open("models/coin.glb").use {
+    private fun loadAsset(path: String): FilamentAsset {
+        val buffer = assets.open(path).use {
             ByteBuffer.wrap(it.readBytes())
         }
-        val asset = checkNotNull(assetLoader.createAsset(buffer)) { "Could not load the coin GLB" }
-        coin = asset
+        val asset = checkNotNull(assetLoader.createAsset(buffer)) { "Could not load $path" }
+        loadedAssets.add(asset)
         resourceLoader.loadResources(asset)
-        animator = asset.instance.animator
-        check(animator.animationCount > 0) { "The coin GLB is missing its rotation animation" }
-        animationDurationNanos = (animator.getAnimationDuration(0) * NANOS_PER_SECOND).roundToLong()
-        check(animationDurationNanos > 0) { "The coin rotation animation has no duration" }
+        return asset
+    }
+
+    private fun loadModel(model: PreviewModel): LoadedModel {
+        val asset = loadAsset(model.assetPath)
+        val animator = asset.instance.animator
+        val duration = if (model == PreviewModel.COIN && animator.animationCount > 0) {
+            animator.getAnimationDuration(0)
+        } else {
+            0f
+        }
+        val durationNanos = if (duration.isFinite()) (duration * NANOS_PER_SECOND).roundToLong() else 0L
+        val animation = if (durationNanos > 0) AnimationLoop(animator, durationNanos) else null
+        val bounds = asset.boundingBox
+        val modelEntities = if (model == PreviewModel.RUNNER) {
+            val shadow = loadAsset("models/runner_shadow.glb")
+            val pivot = transforms.getInstance(runnerPivot)
+            transforms.setParent(transforms.getInstance(asset.root), pivot)
+            transforms.setParent(transforms.getInstance(shadow.root), pivot)
+            shadow.releaseSourceData()
+            asset.entities + shadow.entities
+        } else {
+            asset.entities
+        }
         asset.releaseSourceData()
-        scene.addEntities(asset.entities)
+        return LoadedModel(model, modelEntities, bounds, animation)
+    }
+
+    private fun fitCamera() {
+        val model = visibleModel ?: return
+        val aspect = viewportAspect
+        if (aspect <= 0.0) return
+
+        if (model.kind == PreviewModel.COIN) {
+            camera.lookAt(0.0, 0.24, 4.2, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+            val fovAxis = if (aspect < 1.0) Camera.Fov.HORIZONTAL else Camera.Fov.VERTICAL
+            camera.setProjection(52.0, aspect, 0.1, 20.0, fovAxis)
+            return
+        }
+
+        val (centerX, centerY, centerZ) = model.bounds.center
+        val (halfX, halfY, halfZ) = model.bounds.halfExtent
+        val turnRadius = hypot((halfX + abs(centerX)).toDouble(), (halfZ + abs(centerZ)).toDouble())
+        val elevation = Math.toRadians(10.0)
+        // Fit the projected bounds over the entire turn so the camera stays fixed during drag.
+        val projectedHalfHeight = halfY * cos(elevation) + turnRadius * sin(elevation)
+        val halfHeight = maxOf(projectedHalfHeight, turnRadius / aspect) * 1.18
+        val halfWidth = halfHeight * aspect
+        val targetY = centerY.toDouble()
+        camera.lookAt(
+            0.0, targetY + 4.0 * sin(elevation), 4.0 * cos(elevation),
+            0.0, targetY, 0.0, 0.0, 1.0, 0.0,
+        )
+        camera.setProjection(Camera.Projection.ORTHO, -halfWidth, halfWidth, -halfHeight, halfHeight, 0.1, 20.0)
     }
 
     private fun postFrame() {
-        if (!active || swapChain == null || !viewportReady || framePosted) return
+        if (!active || swapChain == null || viewportAspect <= 0.0 || visibleModel == null || framePosted) return
         framePosted = true
         choreographer.postFrameCallback(frameCallback)
     }
@@ -213,41 +290,40 @@ internal class CoinRenderer(
     private fun renderFrame(frameTimeNanos: Long) {
         framePosted = false
         val surface = swapChain ?: return
-        if (!active || !viewportReady) return
+        val model = visibleModel ?: return
+        if (!active || viewportAspect <= 0.0) return
         postFrame()
         if (!uiHelper.isReadyToRender) return
 
-        if (lastFrameNanos != 0L) {
-            val elapsedNanos = frameTimeNanos - lastFrameNanos
-            playheadNanos = (playheadNanos + elapsedNanos) % animationDurationNanos
-        }
+        val elapsedNanos = if (lastFrameNanos == 0L) 0L else frameTimeNanos - lastFrameNanos
         lastFrameNanos = frameTimeNanos
+        model.animation?.advance(elapsedNanos)
 
-        val rendered = renderer.beginFrame(surface, frameTimeNanos)
-        if (rendered) {
-            animator.applyAnimation(0, (playheadNanos / NANOS_PER_SECOND).toFloat())
+        val submitted = renderer.beginFrame(surface, frameTimeNanos)
+        if (submitted) {
+            model.animation?.apply()
             renderer.render(view)
             renderer.endFrame()
         }
-        updateFps(frameTimeNanos, rendered)
+        updateFps(frameTimeNanos, submitted)
     }
 
-    private fun updateFps(frameTimeNanos: Long, rendered: Boolean) {
+    private fun updateFps(frameTimeNanos: Long, submitted: Boolean) {
         if (fpsSampleStartNanos == 0L) {
-            if (rendered) fpsSampleStartNanos = frameTimeNanos
+            if (submitted) fpsSampleStartNanos = frameTimeNanos
             return
         }
-        if (rendered) renderedFrames++
+        if (submitted) submittedFrames++
         val elapsedNanos = frameTimeNanos - fpsSampleStartNanos
         if (elapsedNanos >= FPS_SAMPLE_NANOS) {
-            onFpsChanged((renderedFrames * NANOS_PER_SECOND / elapsedNanos).roundToInt())
+            onFpsChanged((submittedFrames * NANOS_PER_SECOND / elapsedNanos).roundToInt())
             fpsSampleStartNanos = frameTimeNanos
-            renderedFrames = 0
+            submittedFrames = 0
         }
     }
 
     private fun releaseSurface() {
-        viewportReady = false
+        viewportAspect = 0.0
         stopFrames()
         displayHelper.detach()
         swapChain?.let {
@@ -264,7 +340,26 @@ internal class CoinRenderer(
         lastFrameNanos = 0L
         if (fpsSampleStartNanos != 0L) onFpsChanged(null)
         fpsSampleStartNanos = 0L
-        renderedFrames = 0
+        submittedFrames = 0
+    }
+
+    private class LoadedModel(
+        val kind: PreviewModel,
+        val entities: IntArray,
+        val bounds: Box,
+        val animation: AnimationLoop?,
+    )
+
+    private class AnimationLoop(private val animator: Animator, private val durationNanos: Long) {
+        private var playheadNanos = 0L
+
+        fun advance(elapsedNanos: Long) {
+            playheadNanos = (playheadNanos + elapsedNanos) % durationNanos
+        }
+
+        fun apply() {
+            animator.applyAnimation(0, (playheadNanos / NANOS_PER_SECOND).toFloat())
+        }
     }
 
     private companion object {
