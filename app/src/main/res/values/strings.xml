@@ -5,6 +5,8 @@
     <string name="view_runner">View runner</string>
     <string name="front_view">Front</string>
     <string name="back_view">Back</string>
+    <string name="rigged_model">Rigged</string>
+    <string name="static_model">Static</string>
     <string name="drag_to_rotate">Drag to rotate</string>
     <string name="fps_counter">%1$d submitted FPS</string>
     <string name="fps_pending">— submitted FPS</string>

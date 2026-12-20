@@ -53,10 +53,12 @@ private val Accent = Color(0xFF89E7D7)
 
 @Composable
 internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
-    var model by rememberSaveable { mutableStateOf(PreviewModel.RUNNER) }
+    var runnerModel by rememberSaveable { mutableStateOf(PreviewModel.RIGGED_RUNNER) }
+    var showCoin by rememberSaveable { mutableStateOf(false) }
     var runnerYaw by rememberSaveable { mutableFloatStateOf(0f) }
     var fps by remember { mutableStateOf<Int?>(null) }
-    val isRunner = model == PreviewModel.RUNNER
+    val model = if (showCoin) PreviewModel.COIN else runnerModel
+    val isRunner = model.isRunner
 
     BoxWithConstraints(
         modifier = Modifier
@@ -69,9 +71,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            PreviewHeader(isRunner, fps) {
-                model = if (isRunner) PreviewModel.COIN else PreviewModel.RUNNER
-            }
+            PreviewHeader(isRunner, fps) { showCoin = !showCoin }
 
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 AndroidView(
@@ -91,8 +91,10 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                     )
                     if (sideControls) {
                         RunnerViewControls(
+                            model = runnerModel,
+                            onSelectModel = { runnerModel = it },
                             yaw = runnerYaw,
-                            onSelect = { runnerYaw = it },
+                            onSelectYaw = { runnerYaw = it },
                             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 24.dp).width(200.dp),
                         )
                     }
@@ -101,8 +103,10 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
 
             if (isRunner && !sideControls) {
                 RunnerViewControls(
+                    model = runnerModel,
+                    onSelectModel = { runnerModel = it },
                     yaw = runnerYaw,
-                    onSelect = { runnerYaw = it },
+                    onSelectYaw = { runnerYaw = it },
                     modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 18.dp),
                 )
             }
@@ -145,41 +149,68 @@ private fun PreviewHeader(isRunner: Boolean, fps: Int?, onSwitchModel: () -> Uni
 }
 
 @Composable
-private fun RunnerViewControls(yaw: Float, onSelect: (Float) -> Unit, modifier: Modifier) {
+private fun RunnerViewControls(
+    model: PreviewModel,
+    onSelectModel: (PreviewModel) -> Unit,
+    yaw: Float,
+    onSelectYaw: (Float) -> Unit,
+    modifier: Modifier,
+) {
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val colors = SegmentedButtonDefaults.colors(
-            activeContainerColor = Color(0xFF183B3E),
-            activeContentColor = Accent,
-            activeBorderColor = Color(0xFF508A84),
-            inactiveContainerColor = PreviewNavy,
-            inactiveContentColor = PreviewText,
-            inactiveBorderColor = Color(0xFF42526B),
-        )
-        SingleChoiceSegmentedButtonRow(Modifier.widthIn(max = 280.dp).fillMaxWidth()) {
-            SegmentedButton(
-                selected = yaw == 0f,
-                onClick = { onSelect(0f) },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                colors = colors,
-                icon = {},
-            ) { Text(stringResource(R.string.front_view)) }
-            SegmentedButton(
-                selected = yaw == 180f,
-                onClick = { onSelect(180f) },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                colors = colors,
-                icon = {},
-            ) { Text(stringResource(R.string.back_view)) }
+        if (BuildConfig.DEBUG) {
+            // Compare the skinned rest pose with the reviewed static model at the same angle.
+            ChoiceRow(
+                options = listOf(
+                    PreviewModel.RIGGED_RUNNER to R.string.rigged_model,
+                    PreviewModel.STATIC_RUNNER to R.string.static_model,
+                ),
+                selected = model,
+                onSelect = onSelectModel,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
         }
+        ChoiceRow(
+            options = listOf(0f to R.string.front_view, 180f to R.string.back_view),
+            selected = yaw,
+            onSelect = onSelectYaw,
+        )
         Text(
             text = stringResource(R.string.drag_to_rotate),
             modifier = Modifier.padding(top = 8.dp),
             color = SecondaryText,
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+@Composable
+private fun <T> ChoiceRow(
+    options: List<Pair<T, Int>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = SegmentedButtonDefaults.colors(
+        activeContainerColor = Color(0xFF183B3E),
+        activeContentColor = Accent,
+        activeBorderColor = Color(0xFF508A84),
+        inactiveContainerColor = PreviewNavy,
+        inactiveContentColor = PreviewText,
+        inactiveBorderColor = Color(0xFF42526B),
+    )
+    SingleChoiceSegmentedButtonRow(modifier.widthIn(max = 280.dp).fillMaxWidth()) {
+        options.forEachIndexed { index, (value, label) ->
+            SegmentedButton(
+                selected = value == selected,
+                onClick = { onSelect(value) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                colors = colors,
+                icon = {},
+            ) { Text(stringResource(label)) }
+        }
     }
 }
 

@@ -31,9 +31,10 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
 
-internal enum class PreviewModel(val assetPath: String) {
-    RUNNER("models/runner.glb"),
-    COIN("models/coin.glb"),
+internal enum class PreviewModel(val assetPath: String, val isRunner: Boolean) {
+    RIGGED_RUNNER("models/runner_animated.glb", isRunner = true),
+    STATIC_RUNNER("models/runner.glb", isRunner = true),
+    COIN("models/coin.glb", isRunner = false),
 }
 
 @MainThread
@@ -62,6 +63,7 @@ internal class ModelPreviewRenderer(
     private var swapChain: SwapChain? = null
     private val loadedAssets = mutableListOf<FilamentAsset>()
     private val models = mutableMapOf<PreviewModel, LoadedModel>()
+    private var runnerShadow: FilamentAsset? = null
     private var visibleModel: LoadedModel? = null
     private var appliedYaw = Float.NaN
     private var skybox: Skybox? = null
@@ -127,7 +129,7 @@ internal class ModelPreviewRenderer(
             stopFrames()
             postFrame()
         }
-        if (model == PreviewModel.RUNNER && appliedYaw != yaw) {
+        if (model.isRunner && appliedYaw != yaw) {
             Matrix.setRotateM(yawMatrix, 0, yaw, 0f, 1f, 0f)
             transforms.setTransform(transforms.getInstance(runnerPivot), yawMatrix)
             appliedYaw = yaw
@@ -239,18 +241,23 @@ internal class ModelPreviewRenderer(
         val durationNanos = if (duration.isFinite()) (duration * NANOS_PER_SECOND).roundToLong() else 0L
         val animation = if (durationNanos > 0) AnimationLoop(animator, durationNanos) else null
         val bounds = asset.boundingBox
-        val modelEntities = if (model == PreviewModel.RUNNER) {
-            val shadow = loadAsset("models/runner_shadow.glb")
-            val pivot = transforms.getInstance(runnerPivot)
-            transforms.setParent(transforms.getInstance(asset.root), pivot)
-            transforms.setParent(transforms.getInstance(shadow.root), pivot)
-            shadow.releaseSourceData()
-            asset.entities + shadow.entities
+        val modelEntities = if (model.isRunner) {
+            transforms.setParent(transforms.getInstance(asset.root), transforms.getInstance(runnerPivot))
+            // A skinned runner holds its rest pose until clips drive the skeleton. Bone
+            // matrices are relative to the mesh, so turning the pivot needs no update.
+            if (asset.instance.skinCount > 0) animator.updateBoneMatrices()
+            asset.entities + loadRunnerShadow().entities
         } else {
             asset.entities
         }
         asset.releaseSourceData()
         return LoadedModel(model, modelEntities, bounds, animation)
+    }
+
+    private fun loadRunnerShadow(): FilamentAsset = runnerShadow ?: loadAsset("models/runner_shadow.glb").also {
+        transforms.setParent(transforms.getInstance(it.root), transforms.getInstance(runnerPivot))
+        it.releaseSourceData()
+        runnerShadow = it
     }
 
     private fun fitCamera() {
