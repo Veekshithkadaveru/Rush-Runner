@@ -1,0 +1,208 @@
+package com.example.rushrunner.rendering
+
+import kotlin.math.roundToLong
+import kotlin.random.Random
+
+internal enum class RunnerClip(
+    val gltfName: String,
+    val looping: Boolean,
+    val secondaryIdle: Boolean = false,
+) {
+    IDLE("Idle", looping = true),
+    RUN("Run", looping = true),
+    HEADPHONE_ADJUST("HeadphoneAdjust", looping = false, secondaryIdle = true),
+    LOOK_AROUND("LookAround", looping = false, secondaryIdle = true),
+    STRETCH("Stretch", looping = false, secondaryIdle = true),
+    BACKFLIP("Backflip", looping = false),
+    VICTORY("Victory", looping = false, secondaryIdle = true),
+}
+
+internal enum class PreviewSpeed(val multiplier: Double) {
+    QUARTER(0.25),
+    HALF(0.5),
+    NORMAL(1.0),
+    FAST(1.5),
+    DOUBLE(2.0),
+}
+
+internal const val NANOS_PER_SECOND = 1_000_000_000.0
+internal const val MAX_FRAME_NANOS = 50_000_000L
+internal const val MAX_BLEND_SAMPLES = 8
+
+internal fun findRunnerClip(clip: RunnerClip, count: Int, nameAt: (Int) -> String): Int? {
+    return (0 until count).firstOrNull { nameAt(it) == clip.gltfName }
+}
+
+internal fun animationDurationNanos(durationSeconds: Float): Long =
+    if (durationSeconds.isFinite()) (durationSeconds * NANOS_PER_SECOND).roundToLong() else 0L
+
+internal fun advanceLoop(playheadNanos: Long, elapsedNanos: Long, durationNanos: Long): Long {
+    return (playheadNanos + elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)) % durationNanos
+}
+
+/** Clip and transition clocks for the rigged preview. All times are in nanoseconds. */
+internal class RunnerPlayback(
+    count: Int,
+    nameAt: (Int) -> String,
+    durationAt: (Int) -> Float,
+    private val random: Random = Random.Default,
+) {
+    private val indices = IntArray(RunnerClip.entries.size) { -1 }
+    private val durations = LongArray(RunnerClip.entries.size)
+    private val secondaryClips: List<RunnerClip>
+    private val clips = arrayOfNulls<RunnerClip>(MAX_BLEND_SAMPLES)
+    private val playheads = LongArray(MAX_BLEND_SAMPLES)
+    private val sourceWeights = FloatArray(MAX_BLEND_SAMPLES)
+    private val sampleIds = LongArray(MAX_BLEND_SAMPLES)
+    private var lastSampleId = 0L
+    private var elapsedBlendNanos = 0L
+    private var blendDurationNanos = STANDARD_BLEND_NANOS
+    private var pendingClip: RunnerClip? = null
+    private var lastAutomaticIdle = -1
+
+    var sampleCount = 0
+        private set
+    var idleRemainingNanos = 0L
+        private set
+    var speed = PreviewSpeed.NORMAL
+    var paused = false
+
+    val activeClip: RunnerClip?
+        get() = if (sampleCount > 0) clips[sampleCount - 1] else null
+
+    init {
+        for (clip in RunnerClip.entries) {
+            val index = findRunnerClip(clip, count, nameAt) ?: continue
+            val duration = animationDurationNanos(durationAt(index))
+            if (duration > 0L) {
+                indices[clip.ordinal] = index
+                durations[clip.ordinal] = duration
+            }
+        }
+        secondaryClips = RunnerClip.entries.filter { it.secondaryIdle && isAvailable(it) }
+        reset()
+    }
+
+    fun reset(clip: RunnerClip = RunnerClip.IDLE) {
+        sampleCount = 0
+        pendingClip = null
+        startClip(resolve(clip))
+    }
+
+    fun select(clip: RunnerClip) {
+        pendingClip = null
+        startClip(resolve(clip))
+    }
+
+    fun clipAt(sample: Int): RunnerClip = checkNotNull(clips[sample])
+    fun indexAt(sample: Int): Int = indices[clipAt(sample).ordinal]
+    fun timeAt(sample: Int): Long = playheads[sample]
+    fun sampleIdAt(sample: Int): Long = sampleIds[sample]
+
+    fun weightAt(sample: Int): Float {
+        if (sampleCount == 1) return 1f
+        val progress = elapsedBlendNanos.toFloat() / blendDurationNanos
+        val targetWeight = (progress * progress * (3f - 2f * progress)).coerceIn(0f, 1f)
+        return if (sample == sampleCount - 1) targetWeight else sourceWeights[sample] * (1f - targetWeight)
+    }
+
+    fun advance(elapsedNanos: Long) {
+        if (paused || sampleCount == 0) return
+        val realStep = elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)
+        val animationStep = (realStep * speed.multiplier).roundToLong()
+        val wasBlending = sampleCount > 1
+        for (sample in 0 until sampleCount) {
+            val clip = clipAt(sample)
+            val duration = durations[clip.ordinal]
+            val nextTime = playheads[sample] + animationStep
+            playheads[sample] = if (clip.looping) nextTime % duration else nextTime.coerceAtMost(duration)
+        }
+        if (wasBlending) {
+            elapsedBlendNanos += animationStep
+            if (elapsedBlendNanos >= blendDurationNanos) finishBlend()
+        }
+        val clip = activeClip ?: return
+        if (!clip.looping && playheads[sampleCount - 1] == durations[clip.ordinal]) {
+            if (pendingClip == null && isAvailable(RunnerClip.IDLE)) startClip(RunnerClip.IDLE)
+        } else if (clip == RunnerClip.IDLE && !wasBlending && secondaryClips.isNotEmpty()) {
+            idleRemainingNanos -= realStep
+            if (idleRemainingNanos <= 0L) playSecondaryIdle()
+        }
+    }
+
+    private fun isAvailable(clip: RunnerClip): Boolean = indices[clip.ordinal] >= 0
+
+    private fun resolve(clip: RunnerClip): RunnerClip? = when {
+        isAvailable(clip) -> clip
+        isAvailable(RunnerClip.IDLE) -> RunnerClip.IDLE
+        else -> null
+    }
+
+    private fun startClip(clip: RunnerClip?, rapidRequest: Boolean = false) {
+        idleRemainingNanos = if (clip == RunnerClip.IDLE && secondaryClips.isNotEmpty()) {
+            IDLE_INTERVAL_NANOS
+        } else {
+            0L
+        }
+        if (clip == null) {
+            sampleCount = 0
+            return
+        }
+
+        if (sampleCount > 1 && elapsedBlendNanos == 0L) {
+            // No displayed pose includes the new target yet. Replace it with the latest request.
+            writeTarget(clip, sampleCount - 1)
+            return
+        }
+        if (sampleCount == MAX_BLEND_SAMPLES) {
+            // Bound native blend work when requests arrive faster than a frame can display them.
+            pendingClip = clip
+            return
+        }
+        val interrupting = sampleCount > 1
+        // Rebase from the currently visible blend so the next transition starts at that same pose.
+        for (sample in 0 until sampleCount) sourceWeights[sample] = weightAt(sample)
+        writeTarget(clip, sampleCount)
+        blendDurationNanos = if (interrupting || rapidRequest) INTERRUPT_BLEND_NANOS else STANDARD_BLEND_NANOS
+    }
+
+    private fun writeTarget(clip: RunnerClip, position: Int) {
+        clips[position] = clip
+        playheads[position] = 0L
+        sampleIds[position] = ++lastSampleId
+        sampleCount = position + 1
+        elapsedBlendNanos = 0L
+    }
+
+    private fun finishBlend() {
+        val last = sampleCount - 1
+        clips[0] = clips[last]
+        playheads[0] = playheads[last]
+        sampleIds[0] = sampleIds[last]
+        sampleCount = 1
+        elapsedBlendNanos = 0L
+        val next = pendingClip
+        pendingClip = null
+        if (next != null) startClip(next, rapidRequest = true)
+    }
+
+    private fun playSecondaryIdle() {
+        val count = secondaryClips.size
+        val index = when {
+            count == 1 -> 0
+            lastAutomaticIdle < 0 -> random.nextInt(count)
+            else -> {
+                val choice = random.nextInt(count - 1)
+                if (choice < lastAutomaticIdle) choice else choice + 1
+            }
+        }
+        lastAutomaticIdle = index
+        startClip(secondaryClips[index])
+    }
+
+    private companion object {
+        const val STANDARD_BLEND_NANOS = 270_000_000L
+        const val INTERRUPT_BLEND_NANOS = 200_000_000L
+        const val IDLE_INTERVAL_NANOS = 5_000_000_000L
+    }
+}

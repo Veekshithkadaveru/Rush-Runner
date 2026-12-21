@@ -11,7 +11,6 @@ import json
 import math
 from pathlib import Path
 import struct
-import sys
 
 MODELS = Path(__file__).resolve().parents[1] / 'app/src/main/assets/models'
 RIGGED, STATIC = MODELS / 'runner_animated.glb', MODELS / 'runner.glb'
@@ -107,9 +106,10 @@ def multiply(a, b):
     return [[sum(a[i][k] * b[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
 
 
-def check_skeleton(doc, binary):
+def check_skeleton(doc, binary, *, allow_animations=False):
     require(len(doc.get('skins', [])) == 1, 'Expected exactly one skin')
-    require(not doc.get('animations'), 'The A2 rest-pose export should hold no animation clips')
+    if not allow_animations:
+        require(not doc.get('animations'), 'The A2 rest-pose export should hold no animation clips')
     skin = doc['skins'][0]
     nodes = doc['nodes']
     joints = skin['joints']
@@ -189,7 +189,7 @@ def in_joint_patch(triangle):
                for bounds in JOINT_PATCHES)
 
 
-def check(rigged, static):
+def check(rigged, static, *, allow_animations=False):
     doc, binary = read_glb(rigged)
     attrs, data, indices = primitive(doc, binary)
     require({'POSITION', 'NORMAL', 'COLOR_0', 'JOINTS_0', 'WEIGHTS_0'} <= set(attrs), 'Missing vertex attributes')
@@ -202,7 +202,7 @@ def check(rigged, static):
     xs, ys, zs = zip(*data['POSITION'])
     require(abs(min(ys)) < .001 and abs(max(ys)-1.78) < .01, 'Expected ground at Y=0 and height 1.78')
     require(min(xs) < 0 < max(xs) and min(zs) < 0 < max(zs), 'Expected the origin between the feet')
-    names = check_skeleton(doc, binary)
+    names = check_skeleton(doc, binary, allow_animations=allow_animations)
     used = check_weights(attrs, data, names)
 
     static_doc, static_binary = read_glb(static)
@@ -225,7 +225,14 @@ def check(rigged, static):
 
 
 if __name__ == '__main__':
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('rigged', type=Path, nargs='?', default=RIGGED)
+    parser.add_argument('static', type=Path, nargs='?', default=STATIC)
+    parser.add_argument('--allow-animations', action='store_true', help='Skip the A2 zero-clips assertion')
+    args = parser.parse_args()
     try:
-        check(Path(sys.argv[1]) if len(sys.argv) > 1 else RIGGED, Path(sys.argv[2]) if len(sys.argv) > 2 else STATIC)
+        check(args.rigged, args.static, allow_animations=args.allow_animations)
     except (OSError, ValueError, IndexError, KeyError, struct.error) as problem:
         raise SystemExit(f'Rigged runner check failed | {problem}')

@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -13,19 +14,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,6 +42,8 @@ import com.example.rushrunner.BuildConfig
 import com.example.rushrunner.R
 import com.example.rushrunner.rendering.ModelPreviewRenderer
 import com.example.rushrunner.rendering.PreviewModel
+import com.example.rushrunner.rendering.PreviewSpeed
+import com.example.rushrunner.rendering.RunnerClip
 
 private val PreviewNavy = Color(0xFF040916)
 private val PreviewText = Color(0xFFF3F6FC)
@@ -53,11 +52,17 @@ private val Accent = Color(0xFF89E7D7)
 
 @Composable
 internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
-    var runnerModel by rememberSaveable { mutableStateOf(PreviewModel.RIGGED_RUNNER) }
     var showCoin by rememberSaveable { mutableStateOf(false) }
     var runnerYaw by rememberSaveable { mutableFloatStateOf(0f) }
+    var activeClip by rememberSaveable { mutableStateOf<RunnerClip?>(RunnerClip.IDLE) }
+    var requestedClip by remember { mutableStateOf(RunnerClip.IDLE) }
+    var clipRequest by remember { mutableIntStateOf(0) }
     var fps by remember { mutableStateOf<Int?>(null) }
-    val model = if (showCoin) PreviewModel.COIN else runnerModel
+    val selectClip: (RunnerClip) -> Unit = {
+        requestedClip = it
+        clipRequest++
+    }
+    val model = if (showCoin) PreviewModel.COIN else PreviewModel.RIGGED_RUNNER
     val isRunner = model.isRunner
 
     BoxWithConstraints(
@@ -66,48 +71,51 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
             .background(PreviewNavy)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        val sideControls = maxWidth >= 640.dp && maxWidth >= maxHeight * 1.6f
+        val isLandscape = maxWidth > maxHeight
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            PreviewHeader(isRunner, fps) { showCoin = !showCoin }
+            PreviewHeader(isRunner, fps, compact = isLandscape) {
+                showCoin = !showCoin
+            }
 
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 AndroidView(
-                    factory = { context -> PreviewSurfaceView(context, lifecycle) { fps = it } },
+                    factory = { context ->
+                        PreviewSurfaceView(
+                            context, lifecycle, activeClip,
+                            onFpsChanged = { fps = it },
+                            onActiveClipChanged = { activeClip = it },
+                        )
+                    },
                     modifier = Modifier.matchParentSize(),
                     onRelease = PreviewSurfaceView::release,
-                    update = { it.show(model, runnerYaw) },
+                    update = { it.show(model, runnerYaw, requestedClip, clipRequest, PreviewSpeed.NORMAL) },
                 )
                 if (isRunner) {
                     Box(
-                        Modifier.matchParentSize().pointerInput(Unit) {
-                            detectHorizontalDragGestures { _, dragAmount ->
-                                val angle = runnerYaw + 360f * dragAmount / size.width.coerceAtLeast(1)
-                                runnerYaw = (angle % 360f + 360f) % 360f
+                        Modifier
+                            .matchParentSize()
+                            .pointerInput(Unit) {
+                                detectHorizontalDragGestures { _, dragAmount ->
+                                    val angle = runnerYaw + 360f * dragAmount / size.width.coerceAtLeast(1)
+                                    runnerYaw = (angle % 360f + 360f) % 360f
+                                }
                             }
-                        },
+                            .pointerInput(Unit) {
+                                detectTapGestures(onDoubleTap = { selectClip(RunnerClip.BACKFLIP) })
+                            },
                     )
-                    if (sideControls) {
-                        RunnerViewControls(
-                            model = runnerModel,
-                            onSelectModel = { runnerModel = it },
-                            yaw = runnerYaw,
-                            onSelectYaw = { runnerYaw = it },
-                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 24.dp).width(200.dp),
-                        )
-                    }
                 }
             }
 
-            if (isRunner && !sideControls) {
-                RunnerViewControls(
-                    model = runnerModel,
-                    onSelectModel = { runnerModel = it },
-                    yaw = runnerYaw,
-                    onSelectYaw = { runnerYaw = it },
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 18.dp),
+            if (isRunner) {
+                Text(
+                    text = stringResource(R.string.drag_and_double_tap_hint),
+                    modifier = Modifier.padding(bottom = if (isLandscape) 8.dp else 16.dp),
+                    color = SecondaryText,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
@@ -115,11 +123,21 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
 }
 
 @Composable
-private fun PreviewHeader(isRunner: Boolean, fps: Int?, onSwitchModel: () -> Unit) {
+private fun PreviewHeader(
+    isRunner: Boolean,
+    fps: Int?,
+    compact: Boolean,
+    onSwitchModel: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 24.dp, top = 12.dp, end = 20.dp, bottom = 8.dp),
+            .padding(
+                start = 24.dp,
+                top = if (compact) 0.dp else 12.dp,
+                end = 20.dp,
+                bottom = if (compact) 0.dp else 8.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -148,78 +166,14 @@ private fun PreviewHeader(isRunner: Boolean, fps: Int?, onSwitchModel: () -> Uni
     }
 }
 
-@Composable
-private fun RunnerViewControls(
-    model: PreviewModel,
-    onSelectModel: (PreviewModel) -> Unit,
-    yaw: Float,
-    onSelectYaw: (Float) -> Unit,
-    modifier: Modifier,
-) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (BuildConfig.DEBUG) {
-            // Compare the skinned rest pose with the reviewed static model at the same angle.
-            ChoiceRow(
-                options = listOf(
-                    PreviewModel.RIGGED_RUNNER to R.string.rigged_model,
-                    PreviewModel.STATIC_RUNNER to R.string.static_model,
-                ),
-                selected = model,
-                onSelect = onSelectModel,
-                modifier = Modifier.padding(bottom = 10.dp),
-            )
-        }
-        ChoiceRow(
-            options = listOf(0f to R.string.front_view, 180f to R.string.back_view),
-            selected = yaw,
-            onSelect = onSelectYaw,
-        )
-        Text(
-            text = stringResource(R.string.drag_to_rotate),
-            modifier = Modifier.padding(top = 8.dp),
-            color = SecondaryText,
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-}
-
-@Composable
-private fun <T> ChoiceRow(
-    options: List<Pair<T, Int>>,
-    selected: T,
-    onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = SegmentedButtonDefaults.colors(
-        activeContainerColor = Color(0xFF183B3E),
-        activeContentColor = Accent,
-        activeBorderColor = Color(0xFF508A84),
-        inactiveContainerColor = PreviewNavy,
-        inactiveContentColor = PreviewText,
-        inactiveBorderColor = Color(0xFF42526B),
-    )
-    SingleChoiceSegmentedButtonRow(modifier.widthIn(max = 280.dp).fillMaxWidth()) {
-        options.forEachIndexed { index, (value, label) ->
-            SegmentedButton(
-                selected = value == selected,
-                onClick = { onSelect(value) },
-                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                colors = colors,
-                icon = {},
-            ) { Text(stringResource(label)) }
-        }
-    }
-}
-
 private class PreviewSurfaceView(
     context: Context,
     private val lifecycle: Lifecycle,
+    initialClip: RunnerClip?,
     onFpsChanged: (Int?) -> Unit,
+    onActiveClipChanged: (RunnerClip?) -> Unit,
 ) : SurfaceView(context), DefaultLifecycleObserver {
-    private val renderer = ModelPreviewRenderer(this, onFpsChanged)
+    private val renderer = ModelPreviewRenderer(this, initialClip, onFpsChanged, onActiveClipChanged)
 
     init {
         lifecycle.addObserver(this)
@@ -231,7 +185,8 @@ private class PreviewSurfaceView(
 
     override fun onDestroy(owner: LifecycleOwner) = release()
 
-    fun show(model: PreviewModel, yaw: Float) = renderer.show(model, yaw)
+    fun show(model: PreviewModel, yaw: Float, clip: RunnerClip, clipRequest: Int, speed: PreviewSpeed) =
+        renderer.show(model, yaw, clip, clipRequest, speed)
 
     fun release() {
         lifecycle.removeObserver(this)

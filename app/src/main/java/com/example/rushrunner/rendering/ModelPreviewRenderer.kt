@@ -28,7 +28,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 import kotlin.math.sin
 
 internal enum class PreviewModel(val assetPath: String, val isRunner: Boolean) {
@@ -40,7 +39,9 @@ internal enum class PreviewModel(val assetPath: String, val isRunner: Boolean) {
 @MainThread
 internal class ModelPreviewRenderer(
     surfaceView: SurfaceView,
+    private val initialRunnerClip: RunnerClip?,
     private val onFpsChanged: (Int?) -> Unit,
+    private val onActiveClipChanged: (RunnerClip?) -> Unit,
 ) : AutoCloseable {
     private val choreographer = Choreographer.getInstance()
     private val engine = Engine.create()
@@ -65,6 +66,8 @@ internal class ModelPreviewRenderer(
     private val models = mutableMapOf<PreviewModel, LoadedModel>()
     private var runnerShadow: FilamentAsset? = null
     private var visibleModel: LoadedModel? = null
+    private var selectedClipRequest = -1
+    private var reportedActiveClip = initialRunnerClip
     private var appliedYaw = Float.NaN
     private var skybox: Skybox? = null
     private var ambientLight: IndirectLight? = null
@@ -118,16 +121,28 @@ internal class ModelPreviewRenderer(
         }
     }
 
-    fun show(model: PreviewModel, yaw: Float) {
+    fun show(model: PreviewModel, yaw: Float, clip: RunnerClip, clipRequest: Int, speed: PreviewSpeed) {
         if (closed) return
-        if (visibleModel?.kind != model) {
+        val previous = visibleModel
+        if (previous?.kind != model) {
             val next = models.getOrPut(model) { loadModel(model) }
-            visibleModel?.let { scene.removeEntities(it.entities) }
+            previous?.let { scene.removeEntities(it.entities) }
             scene.addEntities(next.entities)
             visibleModel = next
+            val startClip = if (previous == null) initialRunnerClip ?: RunnerClip.IDLE else RunnerClip.IDLE
+            next.runnerAnimation?.reset(startClip, paused = !active)
+            next.coinAnimation?.reset()
+            selectedClipRequest = clipRequest
             fitCamera()
             stopFrames()
             postFrame()
+        }
+        visibleModel?.runnerAnimation?.playback?.let { playback ->
+            playback.speed = speed
+            if (selectedClipRequest != clipRequest) {
+                playback.select(clip)
+                selectedClipRequest = clipRequest
+            }
         }
         if (model.isRunner && appliedYaw != yaw) {
             Matrix.setRotateM(yawMatrix, 0, yaw, 0f, 1f, 0f)
@@ -139,11 +154,13 @@ internal class ModelPreviewRenderer(
     fun resume() {
         if (closed) return
         active = true
+        visibleModel?.runnerAnimation?.playback?.paused = false
         postFrame()
     }
 
     fun pause() {
         active = false
+        visibleModel?.runnerAnimation?.playback?.paused = true
         stopFrames()
     }
 
@@ -232,26 +249,29 @@ internal class ModelPreviewRenderer(
 
     private fun loadModel(model: PreviewModel): LoadedModel {
         val asset = loadAsset(model.assetPath)
-        val animator = asset.instance.animator
-        val duration = if (model == PreviewModel.COIN && animator.animationCount > 0) {
-            animator.getAnimationDuration(0)
+        val instance = asset.instance
+        val animator = instance.animator
+        val coinAnimation = if (model == PreviewModel.COIN && animator.animationCount > 0) {
+            val duration = animationDurationNanos(animator.getAnimationDuration(0))
+            if (duration > 0) CoinAnimation(animator, duration) else null
         } else {
-            0f
+            null
         }
-        val durationNanos = if (duration.isFinite()) (duration * NANOS_PER_SECOND).roundToLong() else 0L
-        val animation = if (durationNanos > 0) AnimationLoop(animator, durationNanos) else null
+        val runnerAnimation = if (model == PreviewModel.RIGGED_RUNNER && instance.skinCount > 0) {
+            val pelvis = transforms.getInstance(asset.getFirstEntityByName("pelvis"))
+            RunnerPosePlayer(animator, transforms, pelvis)
+        } else {
+            null
+        }
         val bounds = asset.boundingBox
         val modelEntities = if (model.isRunner) {
             transforms.setParent(transforms.getInstance(asset.root), transforms.getInstance(runnerPivot))
-            // A skinned runner holds its rest pose until clips drive the skeleton. Bone
-            // matrices are relative to the mesh, so turning the pivot needs no update.
-            if (asset.instance.skinCount > 0) animator.updateBoneMatrices()
             asset.entities + loadRunnerShadow().entities
         } else {
             asset.entities
         }
         asset.releaseSourceData()
-        return LoadedModel(model, modelEntities, bounds, animation)
+        return LoadedModel(model, modelEntities, bounds, coinAnimation, runnerAnimation)
     }
 
     private fun loadRunnerShadow(): FilamentAsset = runnerShadow ?: loadAsset("models/runner_shadow.glb").also {
@@ -274,15 +294,26 @@ internal class ModelPreviewRenderer(
 
         val (centerX, centerY, centerZ) = model.bounds.center
         val (halfX, halfY, halfZ) = model.bounds.halfExtent
-        val turnRadius = hypot((halfX + abs(centerX)).toDouble(), (halfZ + abs(centerZ)).toDouble())
-        val elevation = Math.toRadians(10.0)
-        // Fit the projected bounds over the entire turn so the camera stays fixed during drag.
-        val projectedHalfHeight = halfY * cos(elevation) + turnRadius * sin(elevation)
-        val halfHeight = maxOf(projectedHalfHeight, turnRadius / aspect) * 1.18
+        val restRadius = hypot((halfX + abs(centerX)).toDouble(), (halfZ + abs(centerZ)).toDouble())
+        val elevation = Math.toRadians(RUNNER_CAMERA_ELEVATION)
+        val cosElevation = cos(elevation)
+        val sinElevation = sin(elevation)
+        val restCenter = centerY * cosElevation
+        val restHalfHeight = halfY * cosElevation + restRadius * sinElevation
+        val restBottom = restCenter - restHalfHeight
+        val restTop = restCenter + restHalfHeight
+
+        // Fit the full animation sweep once so playback and inspection share a fixed scale.
+        val rigged = model.kind == PreviewModel.RIGGED_RUNNER
+        val turnRadius = if (rigged) maxOf(restRadius, ANIMATED_RUNNER_RADIUS) else restRadius
+        val bottom = if (rigged) minOf(restBottom, ANIMATED_RUNNER_PROJECTED_BOTTOM) else restBottom
+        val top = if (rigged) maxOf(restTop, ANIMATED_RUNNER_PROJECTED_TOP) else restTop
+        val margin = if (rigged) 1.10 else 1.18
+        val halfHeight = maxOf((top - bottom) * 0.5, turnRadius / aspect) * margin
         val halfWidth = halfHeight * aspect
-        val targetY = centerY.toDouble()
+        val targetY = (top + bottom) * 0.5 / cosElevation
         camera.lookAt(
-            0.0, targetY + 4.0 * sin(elevation), 4.0 * cos(elevation),
+            0.0, targetY + 4.0 * sinElevation, 4.0 * cosElevation,
             0.0, targetY, 0.0, 0.0, 1.0, 0.0,
         )
         camera.setProjection(Camera.Projection.ORTHO, -halfWidth, halfWidth, -halfHeight, halfHeight, 0.1, 20.0)
@@ -304,13 +335,21 @@ internal class ModelPreviewRenderer(
 
         val elapsedNanos = if (lastFrameNanos == 0L) 0L else frameTimeNanos - lastFrameNanos
         lastFrameNanos = frameTimeNanos
-        model.animation?.advance(elapsedNanos)
+        val runner = model.runnerAnimation
+        runner?.playback?.advance(elapsedNanos)
+        model.coinAnimation?.advance(elapsedNanos)
 
         val submitted = renderer.beginFrame(surface, frameTimeNanos)
         if (submitted) {
-            model.animation?.apply()
+            runner?.apply()
+            model.coinAnimation?.apply()
             renderer.render(view)
             renderer.endFrame()
+        }
+        val clip = runner?.playback?.activeClip
+        if (reportedActiveClip != clip) {
+            reportedActiveClip = clip
+            onActiveClipChanged(clip)
         }
         updateFps(frameTimeNanos, submitted)
     }
@@ -354,14 +393,22 @@ internal class ModelPreviewRenderer(
         val kind: PreviewModel,
         val entities: IntArray,
         val bounds: Box,
-        val animation: AnimationLoop?,
+        val coinAnimation: CoinAnimation?,
+        val runnerAnimation: RunnerPosePlayer?,
     )
 
-    private class AnimationLoop(private val animator: Animator, private val durationNanos: Long) {
+    private class CoinAnimation(
+        private val animator: Animator,
+        private val durationNanos: Long,
+    ) {
         private var playheadNanos = 0L
 
+        fun reset() {
+            playheadNanos = 0L
+        }
+
         fun advance(elapsedNanos: Long) {
-            playheadNanos = (playheadNanos + elapsedNanos) % durationNanos
+            playheadNanos = advanceLoop(playheadNanos, elapsedNanos, durationNanos)
         }
 
         fun apply() {
@@ -370,8 +417,14 @@ internal class ModelPreviewRenderer(
     }
 
     private companion object {
-        const val NANOS_PER_SECOND = 1_000_000_000.0
         const val FPS_SAMPLE_NANOS = 500_000_000L
+        const val RUNNER_CAMERA_ELEVATION = 10.0
+
+        // Bounds in meters over the full turn, measured from the skinned clips, jump blends,
+        // and ground shadow. The vertical bounds are projected at RUNNER_CAMERA_ELEVATION.
+        const val ANIMATED_RUNNER_RADIUS = 1.17
+        const val ANIMATED_RUNNER_PROJECTED_BOTTOM = -0.09
+        const val ANIMATED_RUNNER_PROJECTED_TOP = 2.08
 
         init {
             Utils.init()

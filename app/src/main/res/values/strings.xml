@@ -3,11 +3,7 @@
     <string name="runner_preview">Runner preview</string>
     <string name="coin_demo">Coin demo</string>
     <string name="view_runner">View runner</string>
-    <string name="front_view">Front</string>
-    <string name="back_view">Back</string>
-    <string name="rigged_model">Rigged</string>
-    <string name="static_model">Static</string>
-    <string name="drag_to_rotate">Drag to rotate</string>
+    <string name="drag_and_double_tap_hint">Drag to rotate · Double-tap to backflip</string>
     <string name="fps_counter">%1$d submitted FPS</string>
     <string name="fps_pending">— submitted FPS</string>
 </resources>
