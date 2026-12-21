@@ -3,6 +3,8 @@
     <string name="runner_preview">Runner preview</string>
     <string name="coin_demo">Coin demo</string>
     <string name="view_runner">View runner</string>
+    <string name="track_preview">Endless track</string>
+    <string name="run_track">Run track</string>
     <string name="drag_and_double_tap_hint">Drag to rotate · Double-tap to backflip</string>
     <string name="fps_counter">%1$d submitted FPS</string>
     <string name="fps_pending">— submitted FPS</string>

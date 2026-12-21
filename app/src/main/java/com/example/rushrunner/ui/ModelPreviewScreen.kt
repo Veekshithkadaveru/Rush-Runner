@@ -2,6 +2,7 @@ package com.example.rushrunner.ui
 
 import android.content.Context
 import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -50,9 +52,15 @@ private val PreviewText = Color(0xFFF3F6FC)
 private val SecondaryText = Color(0xFF9BAEC5)
 private val Accent = Color(0xFF89E7D7)
 
+private enum class PreviewMode(val title: Int) {
+    INSPECTION(R.string.runner_preview),
+    TRACK(R.string.track_preview),
+    COIN(R.string.coin_demo),
+}
+
 @Composable
 internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
-    var showCoin by rememberSaveable { mutableStateOf(false) }
+    var mode by rememberSaveable { mutableStateOf(PreviewMode.INSPECTION) }
     var runnerYaw by rememberSaveable { mutableFloatStateOf(0f) }
     var activeClip by rememberSaveable { mutableStateOf<RunnerClip?>(RunnerClip.IDLE) }
     var requestedClip by remember { mutableStateOf(RunnerClip.IDLE) }
@@ -62,8 +70,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
         requestedClip = it
         clipRequest++
     }
-    val model = if (showCoin) PreviewModel.COIN else PreviewModel.RIGGED_RUNNER
-    val isRunner = model.isRunner
+    BackHandler(enabled = mode != PreviewMode.INSPECTION) { mode = PreviewMode.INSPECTION }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -76,8 +83,8 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            PreviewHeader(isRunner, fps, compact = isLandscape) {
-                showCoin = !showCoin
+            PreviewHeader(mode, fps, compact = isLandscape) {
+                mode = if (mode == PreviewMode.INSPECTION) PreviewMode.COIN else PreviewMode.INSPECTION
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -91,9 +98,19 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                     },
                     modifier = Modifier.matchParentSize(),
                     onRelease = PreviewSurfaceView::release,
-                    update = { it.show(model, runnerYaw, requestedClip, clipRequest, PreviewSpeed.NORMAL) },
+                    update = { surface ->
+                        when (mode) {
+                            PreviewMode.TRACK -> surface.showRun()
+                            PreviewMode.INSPECTION -> surface.show(
+                                PreviewModel.RIGGED_RUNNER, runnerYaw, requestedClip, clipRequest, PreviewSpeed.NORMAL,
+                            )
+                            PreviewMode.COIN -> surface.show(
+                                PreviewModel.COIN, 0f, RunnerClip.IDLE, 0, PreviewSpeed.NORMAL,
+                            )
+                        }
+                    },
                 )
-                if (isRunner) {
+                if (mode == PreviewMode.INSPECTION) {
                     Box(
                         Modifier
                             .matchParentSize()
@@ -110,13 +127,26 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                 }
             }
 
-            if (isRunner) {
-                Text(
-                    text = stringResource(R.string.drag_and_double_tap_hint),
-                    modifier = Modifier.padding(bottom = if (isLandscape) 8.dp else 16.dp),
-                    color = SecondaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            if (mode == PreviewMode.INSPECTION) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(
+                        start = 24.dp, end = 20.dp, top = 4.dp, bottom = if (isLandscape) 0.dp else 8.dp,
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.drag_and_double_tap_hint),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        color = SecondaryText,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Button(
+                        onClick = { mode = PreviewMode.TRACK },
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
+                    ) {
+                        Text(stringResource(R.string.run_track))
+                    }
+                }
             }
         }
     }
@@ -124,10 +154,10 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
 
 @Composable
 private fun PreviewHeader(
-    isRunner: Boolean,
+    mode: PreviewMode,
     fps: Int?,
     compact: Boolean,
-    onSwitchModel: () -> Unit,
+    onNavigate: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -142,7 +172,7 @@ private fun PreviewHeader(
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
-                text = stringResource(if (isRunner) R.string.runner_preview else R.string.coin_demo),
+                text = stringResource(mode.title),
                 color = PreviewText,
                 style = MaterialTheme.typography.headlineSmall,
             )
@@ -155,12 +185,12 @@ private fun PreviewHeader(
                 style = MaterialTheme.typography.labelMedium,
             )
         }
-        if (BuildConfig.DEBUG) {
+        if (mode == PreviewMode.TRACK || BuildConfig.DEBUG) {
             OutlinedButton(
-                onClick = onSwitchModel,
+                onClick = onNavigate,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
             ) {
-                Text(stringResource(if (isRunner) R.string.coin_demo else R.string.view_runner))
+                Text(stringResource(if (mode == PreviewMode.INSPECTION) R.string.coin_demo else R.string.view_runner))
             }
         }
     }
@@ -187,6 +217,8 @@ private class PreviewSurfaceView(
 
     fun show(model: PreviewModel, yaw: Float, clip: RunnerClip, clipRequest: Int, speed: PreviewSpeed) =
         renderer.show(model, yaw, clip, clipRequest, speed)
+
+    fun showRun() = renderer.showRun()
 
     fun release() {
         lifecycle.removeObserver(this)

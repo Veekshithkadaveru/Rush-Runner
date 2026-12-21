@@ -79,21 +79,28 @@ def idle(pose, frame, _soles):
 
 RUN_FRAMES = 18
 STEP_FRAMES = RUN_FRAMES // 2
-TOE_OFF = 5.0
-RUN_CONTACT_Y = -.172
-RUN_GROUND_SPEED = .088
+TOE_OFF = 4.0
+RUN_CONTACT_Y = -.214
+RUN_GROUND_SPEED = .134
 RUN_TOE_OFF_Y = RUN_CONTACT_Y + RUN_GROUND_SPEED * TOE_OFF
 RUN_SWING_KEYS = (
     (TOE_OFF, RUN_TOE_OFF_Y, RUN_GROUND_SPEED),
-    (5.9, RUN_TOE_OFF_Y + .032, 0.0),
-    (10.8, -.020, -.095),
-    (15.2, -.236, 0.0),
+    (5.2, .391, 0.0),
+    (8.0, .303, -.074),
+    (10.5, .045, -.127),
+    (13.4, -.230, -.048),
+    (15.8, -.264, 0.0),
     (RUN_FRAMES, RUN_CONTACT_Y, RUN_GROUND_SPEED),
 )
-SHOE_PITCH = ((0, -3), (1.1, 0), (2.3, 2), (3.5, 16), (TOE_OFF, 45), (6.3, 52),
-              (8.8, 36), (11.5, 13), (14.0, -4), (16.2, -8), (17.2, -5))
-SOLE_LIFT = ((0, 0), (TOE_OFF, 0), (5.8, .026), (7.0, .092), (8.8, .162), (10.5, .178),
-             (12.6, .156), (14.8, .106), (16.5, .054), (17.3, .016))
+# Compress on contact and reach the highest point after the foot has left the road.
+RUN_HIP_HEIGHT = ((0, .624), (1.25, .612), (2.5, .622), (TOE_OFF, .632),
+                  (5.7, .673), (6.5, .680), (7.4, .675), (8.4, .643))
+SHOE_PITCH = ((0, -4), (1.0, 0), (2.0, 3), (3.0, 21), (TOE_OFF, 53), (5.6, 65),
+              (7.5, 52), (9.6, 28), (12.1, 5), (14.8, -9), (17.0, -7))
+# Millimeter-scale offsets during contact account for foot roll between the GLB's 30 fps keys.
+SOLE_LIFT = ((0, .005), (1, .005), (2, .004), (3, .011), (TOE_OFF, .014),
+             (4.8, .091), (5.8, .169), (7.3, .252), (8.1, .259),
+             (9.5, .200), (11.1, .177), (12.9, .153), (14.8, .123), (16.6, .086), (17.45, .047))
 
 
 def periodic_curve(keys, frame, period):
@@ -141,9 +148,9 @@ def run(pose, frame, soles):
     hips = cos(phase - .08)
     shoulders = cos(phase + .15)
     compression = cos(tau * (frame - 1.4) / STEP_FRAMES)
-    pelvis_pitch, spine_pitch, chest_pitch = 7.0, 6.2, 6.6
+    pelvis_pitch, spine_pitch, chest_pitch = 12.5, 6.1, 7.2
     total_pitch = pelvis_pitch + spine_pitch + chest_pitch
-    pose.move_pelvis(.012 * weight_shift, .642 - .026 * compression)
+    pose.move_pelvis(.010 * weight_shift, periodic_curve(RUN_HIP_HEIGHT, frame, STEP_FRAMES))
     pose.rotate('pelvis', pitch=pelvis_pitch + 1.0 * compression, roll=2.8 * weight_shift, yaw=-10.0 * hips)
     pose.rotate('spine', pitch=spine_pitch + .6 * compression, roll=-1.2 * weight_shift, yaw=6.2 * hips)
     pose.rotate('chest', pitch=chest_pitch + .6 * compression, roll=-1.6 * weight_shift, yaw=7.2 * shoulders)
@@ -153,17 +160,17 @@ def run(pose, frame, soles):
     for side, offset, sign in (('L', 0, 1), ('R', STEP_FRAMES, -1)):
         step = (frame + offset) % RUN_FRAMES
         arm_phase = tau * step / RUN_FRAMES
-        swing = cos(arm_phase + .16)
+        swing = cos(arm_phase + .30)
         back = max(0., swing)
         forward = max(0., -swing)
         # Offset negative pitch to balance world arm swing against the forward torso lean,
         # flare outward on backswing to clear the backpack, and tuck slightly inward up front.
-        pose.rotate(f'upper_arm.{side}', pitch=50 * swing - 14,
-                    roll=sign * (3.5 + 8.5 * back),
-                    yaw=sign * (5.0 * back - 12.0 * forward))
+        pose.rotate(f'upper_arm.{side}', pitch=56 * swing - 15,
+                    roll=sign * (5.0 + 11.0 * back),
+                    yaw=sign * (7.0 * back - 10.0 * forward))
         # Elbow flex and wrist pitch open slightly on backswing and drive tighter up front.
-        pose.rotate(f'forearm.{side}', pitch=-78 + 21 * cos(arm_phase - .35), roll=sign * 4)
-        pose.rotate(f'hand.{side}', pitch=8 + 8 * cos(arm_phase - .80), roll=sign * -4)
+        pose.rotate(f'forearm.{side}', pitch=-86 + 16 * cos(arm_phase - .35), roll=sign * 4)
+        pose.rotate(f'hand.{side}', pitch=8 + 6 * cos(arm_phase - .80), roll=sign * -4)
 
         shoe_turn = Euler((radians(periodic_curve(SHOE_PITCH, step, RUN_FRAMES)), 0, 0)).to_quaternion()
         lift = periodic_curve(SOLE_LIFT, step, RUN_FRAMES)
@@ -176,7 +183,7 @@ CLIPS = {'Idle': (120, idle), 'Run': (RUN_FRAMES, run)}
 LOOP_CLIPS = {'Idle', 'Run'}
 REVIEW_BEATS = {
     'Idle': tuple(range(0, 121, 30)),
-    'Run': (0, 2, 4, 5, 7, 9, 11, 14, 16),
+    'Run': (0, 2, 4, 5, 7, 8, 9, 12, 16),
 }
 
 # Import standalone clip modules after idle() is defined to avoid circular imports.

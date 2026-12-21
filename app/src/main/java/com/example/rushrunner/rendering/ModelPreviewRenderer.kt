@@ -5,6 +5,7 @@ import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.MainThread
+import com.example.rushrunner.gameplay.EndlessTrack
 import com.google.android.filament.Box
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
@@ -25,10 +26,12 @@ import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Utils
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.tan
 
 internal enum class PreviewModel(val assetPath: String, val isRunner: Boolean) {
     RIGGED_RUNNER("models/runner_animated.glb", isRunner = true),
@@ -53,25 +56,39 @@ internal class ModelPreviewRenderer(
     private val view = engine.createView()
     private val transforms = engine.transformManager
     private val runnerPivot = entities.create().also { transforms.create(it) }
-    private val yawMatrix = FloatArray(16)
+    private val runnerMatrix = FloatArray(16)
+    private val shadowMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private val assets = surfaceView.context.assets
     private val materials = UbershaderProvider(engine)
     private val assetLoader = AssetLoader(engine, materials, entities)
     private val resourceLoader = ResourceLoader(engine)
     private val displayHelper = DisplayHelper(surfaceView.context)
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
+    private val track = EndlessTrack()
+    private val trackFog = View.FogOptions().apply {
+        distance = 20f
+        density = 0.055f
+        heightFalloff = 0f
+        color = floatArrayOf(TRACK_SKY_RED, TRACK_SKY_GREEN, TRACK_SKY_BLUE)
+    }
 
     private var swapChain: SwapChain? = null
     private val loadedAssets = mutableListOf<FilamentAsset>()
     private val models = mutableMapOf<PreviewModel, LoadedModel>()
     private var runnerShadow: FilamentAsset? = null
     private var visibleModel: LoadedModel? = null
+    private var previewModel: PreviewModel? = null
+    private var trackRoad: TrackRoad? = null
+    private var trackCity: TrackCity? = null
+    private var runAnimation: RunnerPosePlayer? = null
+    private var running = false
     private var selectedClipRequest = -1
     private var reportedActiveClip = initialRunnerClip
     private var appliedYaw = Float.NaN
     private var skybox: Skybox? = null
     private var ambientLight: IndirectLight? = null
-    private val lights = mutableListOf<Int>()
+    private val previewLights = mutableListOf<Int>()
+    private var citySun = 0
 
     private var active = false
     private var closed = false
@@ -81,6 +98,9 @@ internal class ModelPreviewRenderer(
     private var lastFrameNanos = 0L
     private var fpsSampleStartNanos = 0L
     private var submittedFrames = 0
+
+    private val currentRunnerAnimation: RunnerPosePlayer?
+        get() = if (running) runAnimation else visibleModel?.runnerAnimation
 
     init {
         try {
@@ -123,44 +143,64 @@ internal class ModelPreviewRenderer(
 
     fun show(model: PreviewModel, yaw: Float, clip: RunnerClip, clipRequest: Int, speed: PreviewSpeed) {
         if (closed) return
-        val previous = visibleModel
-        if (previous?.kind != model) {
-            val next = models.getOrPut(model) { loadModel(model) }
-            previous?.let { scene.removeEntities(it.entities) }
-            scene.addEntities(next.entities)
-            visibleModel = next
-            val startClip = if (previous == null) initialRunnerClip ?: RunnerClip.IDLE else RunnerClip.IDLE
-            next.runnerAnimation?.reset(startClip, paused = !active)
-            next.coinAnimation?.reset()
-            selectedClipRequest = clipRequest
-            fitCamera()
-            stopFrames()
-            postFrame()
+        val newPreviewModel = previewModel != model
+        val sceneChanged = running || newPreviewModel
+        if (sceneChanged) {
+            val next = showModel(model)
+            if (running) {
+                trackCity?.hide()
+                trackRoad?.hide()
+                setTrackEnvironment(false)
+            }
+            if (newPreviewModel) {
+                val startClip = if (previewModel == null) initialRunnerClip ?: RunnerClip.IDLE else RunnerClip.IDLE
+                next.runnerAnimation?.reset(startClip, paused = !active)
+                next.coinAnimation?.reset()
+                selectedClipRequest = clipRequest
+                previewModel = model
+            }
         }
         visibleModel?.runnerAnimation?.playback?.let { playback ->
+            playback.paused = !active
             playback.speed = speed
             if (selectedClipRequest != clipRequest) {
                 playback.select(clip)
                 selectedClipRequest = clipRequest
             }
         }
-        if (model.isRunner && appliedYaw != yaw) {
-            Matrix.setRotateM(yawMatrix, 0, yaw, 0f, 1f, 0f)
-            transforms.setTransform(transforms.getInstance(runnerPivot), yawMatrix)
-            appliedYaw = yaw
+        if (model.isRunner) positionRunner(yaw)
+        if (sceneChanged) restartFrames()
+    }
+
+    fun showRun() {
+        if (closed || running) return
+        val road = trackRoad ?: TrackRoad(engine, scene, assets, assetLoader, resourceLoader).also {
+            trackRoad = it
         }
+        val city = trackCity ?: TrackCity(engine, scene, assets, assetLoader, resourceLoader).also {
+            trackCity = it
+        }
+        showModel(PreviewModel.RIGGED_RUNNER)
+        road.update(track)
+        city.update(track)
+        road.show()
+        city.show()
+        setTrackEnvironment(true)
+        positionRunner(180f)
+        runAnimation?.playback?.paused = !active
+        restartFrames()
     }
 
     fun resume() {
         if (closed) return
         active = true
-        visibleModel?.runnerAnimation?.playback?.paused = false
+        currentRunnerAnimation?.playback?.paused = false
         postFrame()
     }
 
     fun pause() {
         active = false
-        visibleModel?.runnerAnimation?.playback?.paused = true
+        currentRunnerAnimation?.playback?.paused = true
         stopFrames()
     }
 
@@ -173,6 +213,8 @@ internal class ModelPreviewRenderer(
         releaseSurface()
 
         visibleModel?.let { scene.removeEntities(it.entities) }
+        trackCity?.close()
+        trackRoad?.close()
         loadedAssets.forEach(assetLoader::destroyAsset)
         engine.destroyEntity(runnerPivot)
         entities.destroy(runnerPivot)
@@ -185,11 +227,8 @@ internal class ModelPreviewRenderer(
         scene.indirectLight = null
         skybox?.let(engine::destroySkybox)
         ambientLight?.let(engine::destroyIndirectLight)
-        for (light in lights) {
-            scene.removeEntity(light)
-            engine.destroyEntity(light)
-            entities.destroy(light)
-        }
+        previewLights.forEach(::destroyLight)
+        if (citySun != 0) destroyLight(citySun)
         engine.destroyRenderer(renderer)
         engine.destroyView(view)
         engine.destroyScene(scene)
@@ -199,42 +238,55 @@ internal class ModelPreviewRenderer(
     }
 
     private fun lightScene() {
-        skybox = Skybox.Builder().color(0.004f, 0.008f, 0.018f, 1.0f).build(engine)
+        skybox = Skybox.Builder().color(PREVIEW_SKY_RED, PREVIEW_SKY_GREEN, PREVIEW_SKY_BLUE, 1f).build(engine)
         scene.skybox = skybox
         ambientLight = IndirectLight.Builder()
             .irradiance(1, floatArrayOf(1.0f, 0.96f, 0.9f))
-            .intensity(8_000.0f)
+            .intensity(PREVIEW_AMBIENT_INTENSITY)
             .build(engine)
         scene.indirectLight = ambientLight
 
         // A warm key, a softer front fill, and a backlight to catch the milled edge.
-        addLight(
+        addPreviewLight(
             LightManager.Builder(LightManager.Type.DIRECTIONAL)
                 .direction(0.42f, -0.58f, -1.0f)
                 .color(1.0f, 0.93f, 0.79f)
                 .intensity(32_000.0f),
         )
-        addLight(
+        addPreviewLight(
             LightManager.Builder(LightManager.Type.POINT)
                 .position(2.0f, -0.6f, 2.0f)
                 .falloff(7.0f)
                 .color(0.86f, 0.93f, 1.0f)
                 .intensityCandela(34_000.0f),
         )
-        addLight(
+        addPreviewLight(
             LightManager.Builder(LightManager.Type.POINT)
                 .position(-2.0f, 1.6f, -2.0f)
                 .falloff(7.0f)
                 .color(1.0f, 0.85f, 0.64f)
                 .intensityCandela(58_000.0f),
         )
+
+        citySun = entities.create()
+        LightManager.Builder(LightManager.Type.DIRECTIONAL)
+            .direction(0.62f, -0.76f, -0.37f)
+            .color(1.0f, 0.95f, 0.85f)
+            .intensity(36_500.0f)
+            .build(engine, citySun)
     }
 
-    private fun addLight(builder: LightManager.Builder) {
+    private fun addPreviewLight(builder: LightManager.Builder) {
         val light = entities.create()
-        lights.add(light)
+        previewLights.add(light)
         builder.build(engine, light)
         scene.addEntity(light)
+    }
+
+    private fun destroyLight(light: Int) {
+        scene.removeEntity(light)
+        engine.destroyEntity(light)
+        entities.destroy(light)
     }
 
     private fun loadAsset(path: String): FilamentAsset {
@@ -245,6 +297,16 @@ internal class ModelPreviewRenderer(
         loadedAssets.add(asset)
         resourceLoader.loadResources(asset)
         return asset
+    }
+
+    private fun showModel(model: PreviewModel): LoadedModel {
+        val previous = visibleModel
+        if (previous?.kind == model) return previous
+        val next = models.getOrPut(model) { loadModel(model) }
+        previous?.let { scene.removeEntities(it.entities) }
+        scene.addEntities(next.entities)
+        visibleModel = next
+        return next
     }
 
     private fun loadModel(model: PreviewModel): LoadedModel {
@@ -259,6 +321,10 @@ internal class ModelPreviewRenderer(
         }
         val runnerAnimation = if (model == PreviewModel.RIGGED_RUNNER && instance.skinCount > 0) {
             val pelvis = transforms.getInstance(asset.getFirstEntityByName("pelvis"))
+            // Keep both playheads while sharing the same rig, skin and native animator.
+            runAnimation = RunnerPosePlayer(animator, transforms, pelvis).apply {
+                reset(RunnerClip.RUN, paused = true)
+            }
             RunnerPosePlayer(animator, transforms, pelvis)
         } else {
             null
@@ -280,10 +346,56 @@ internal class ModelPreviewRenderer(
         runnerShadow = it
     }
 
+    private fun setTrackEnvironment(enabled: Boolean) {
+        running = enabled
+        if (enabled) {
+            skybox?.setColor(TRACK_SKY_RED, TRACK_SKY_GREEN, TRACK_SKY_BLUE, 1f)
+            previewLights.forEach(scene::removeEntity)
+            scene.addEntity(citySun)
+        } else {
+            skybox?.setColor(PREVIEW_SKY_RED, PREVIEW_SKY_GREEN, PREVIEW_SKY_BLUE, 1f)
+            scene.removeEntity(citySun)
+            previewLights.forEach(scene::addEntity)
+        }
+        ambientLight?.intensity = if (enabled) CITY_AMBIENT_INTENSITY else PREVIEW_AMBIENT_INTENSITY
+        trackFog.enabled = enabled
+        view.fogOptions = trackFog
+
+        val shadow = runnerShadow ?: return
+        // The preview shadow is authored just below the soles. Lift it clear of the asphalt.
+        shadowMatrix[13] = if (enabled) RUN_SHADOW_LIFT - RUN_SOLE_LIFT else 0f
+        transforms.setTransform(transforms.getInstance(shadow.root), shadowMatrix)
+    }
+
+    private fun positionRunner(yaw: Float) {
+        // This lift clears the small sole dip between the Run clip's baked contact poses.
+        val lift = if (running) RUN_SOLE_LIFT else 0f
+        if (appliedYaw == yaw && runnerMatrix[13] == lift) return
+        Matrix.setRotateM(runnerMatrix, 0, yaw, 0f, 1f, 0f)
+        runnerMatrix[13] = lift
+        transforms.setTransform(transforms.getInstance(runnerPivot), runnerMatrix)
+        appliedYaw = yaw
+    }
+
+    private fun restartFrames() {
+        fitCamera()
+        stopFrames()
+        postFrame()
+    }
+
     private fun fitCamera() {
         val model = visibleModel ?: return
         val aspect = viewportAspect
         if (aspect <= 0.0) return
+
+        if (running) {
+            camera.lookAt(0.0, 3.2, 6.0, 0.0, 2.0, -6.0, 0.0, 1.0, 0.0)
+            // Portrait needs a minimum width for the outside lanes. Landscape keeps headroom.
+            val halfHeight = maxOf(CHASE_HALF_HEIGHT, CHASE_HALF_WIDTH / aspect)
+            val verticalFov = Math.toDegrees(2.0 * atan(halfHeight))
+            camera.setProjection(verticalFov, aspect, 0.1, 200.0, Camera.Fov.VERTICAL)
+            return
+        }
 
         if (model.kind == PreviewModel.COIN) {
             camera.lookAt(0.0, 0.24, 4.2, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
@@ -331,25 +443,39 @@ internal class ModelPreviewRenderer(
         val model = visibleModel ?: return
         if (!active || viewportAspect <= 0.0) return
         postFrame()
-        if (!uiHelper.isReadyToRender) return
+        if (!uiHelper.isReadyToRender) {
+            resetFrameClocks()
+            return
+        }
 
-        val elapsedNanos = if (lastFrameNanos == 0L) 0L else frameTimeNanos - lastFrameNanos
-        lastFrameNanos = frameTimeNanos
-        val runner = model.runnerAnimation
+        val elapsedNanos = if (running) {
+            track.advanceFrame(frameTimeNanos)
+        } else {
+            val delta = if (lastFrameNanos == 0L) 0L else frameTimeNanos - lastFrameNanos
+            lastFrameNanos = frameTimeNanos
+            delta
+        }
+        val runner = currentRunnerAnimation
         runner?.playback?.advance(elapsedNanos)
         model.coinAnimation?.advance(elapsedNanos)
 
         val submitted = renderer.beginFrame(surface, frameTimeNanos)
         if (submitted) {
+            if (running) {
+                trackRoad?.update(track)
+                trackCity?.update(track)
+            }
             runner?.apply()
             model.coinAnimation?.apply()
             renderer.render(view)
             renderer.endFrame()
         }
-        val clip = runner?.playback?.activeClip
-        if (reportedActiveClip != clip) {
-            reportedActiveClip = clip
-            onActiveClipChanged(clip)
+        if (!running) {
+            val clip = runner?.playback?.activeClip
+            if (reportedActiveClip != clip) {
+                reportedActiveClip = clip
+                onActiveClipChanged(clip)
+            }
         }
         updateFps(frameTimeNanos, submitted)
     }
@@ -383,10 +509,15 @@ internal class ModelPreviewRenderer(
     private fun stopFrames() {
         choreographer.removeFrameCallback(frameCallback)
         framePosted = false
-        lastFrameNanos = 0L
+        resetFrameClocks()
         if (fpsSampleStartNanos != 0L) onFpsChanged(null)
         fpsSampleStartNanos = 0L
         submittedFrames = 0
+    }
+
+    private fun resetFrameClocks() {
+        lastFrameNanos = 0L
+        track.resetFrameClock()
     }
 
     private class LoadedModel(
@@ -419,6 +550,18 @@ internal class ModelPreviewRenderer(
     private companion object {
         const val FPS_SAMPLE_NANOS = 500_000_000L
         const val RUNNER_CAMERA_ELEVATION = 10.0
+        const val RUN_SOLE_LIFT = 0.004f
+        const val RUN_SHADOW_LIFT = 0.006f
+        const val PREVIEW_SKY_RED = 0.004f
+        const val PREVIEW_SKY_GREEN = 0.008f
+        const val PREVIEW_SKY_BLUE = 0.018f
+        const val TRACK_SKY_RED = 0.135f
+        const val TRACK_SKY_GREEN = 0.29f
+        const val TRACK_SKY_BLUE = 0.51f
+        const val PREVIEW_AMBIENT_INTENSITY = 8_000.0f
+        const val CITY_AMBIENT_INTENSITY = 11_000.0f
+        val CHASE_HALF_WIDTH = tan(Math.toRadians(58.0) * 0.5)
+        val CHASE_HALF_HEIGHT = tan(Math.toRadians(55.0) * 0.5)
 
         // Bounds in meters over the full turn, measured from the skinned clips, jump blends,
         // and ground shadow. The vertical bounds are projected at RUNNER_CAMERA_ELEVATION.
