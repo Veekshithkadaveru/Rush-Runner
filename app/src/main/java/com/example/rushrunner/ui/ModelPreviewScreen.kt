@@ -1,6 +1,7 @@
 package com.example.rushrunner.ui
 
 import android.content.Context
+import android.view.MotionEvent
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -22,6 +23,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -30,18 +33,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.example.rushrunner.BuildConfig
 import com.example.rushrunner.R
+import com.example.rushrunner.gameplay.LaneDirection
+import com.example.rushrunner.gameplay.SwipeDetector
 import com.example.rushrunner.rendering.ModelPreviewRenderer
 import com.example.rushrunner.rendering.PreviewModel
 import com.example.rushrunner.rendering.PreviewSpeed
@@ -58,6 +67,7 @@ private enum class PreviewMode(val title: Int) {
     COIN(R.string.coin_demo),
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
     var mode by rememberSaveable { mutableStateOf(PreviewMode.INSPECTION) }
@@ -66,6 +76,27 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
     var requestedClip by remember { mutableStateOf(RunnerClip.IDLE) }
     var clipRequest by remember { mutableIntStateOf(0) }
     var fps by remember { mutableStateOf<Int?>(null) }
+    val density = LocalDensity.current.density
+    val swipeDetector = remember { SwipeDetector(density) }
+    val surfaceRef = remember { SurfaceRef() }
+    SideEffect { swipeDetector.density = density }
+    DisposableEffect(lifecycle, mode, swipeDetector) {
+        swipeDetector.reset()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                swipeDetector.reset()
+            }
+        }
+        if (mode == PreviewMode.TRACK) {
+            lifecycle.addObserver(observer)
+        }
+        onDispose {
+            if (mode == PreviewMode.TRACK) {
+                lifecycle.removeObserver(observer)
+            }
+            swipeDetector.reset()
+        }
+    }
     val selectClip: (RunnerClip) -> Unit = {
         requestedClip = it
         clipRequest++
@@ -94,11 +125,15 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                             context, lifecycle, activeClip,
                             onFpsChanged = { fps = it },
                             onActiveClipChanged = { activeClip = it },
-                        )
+                        ).also { surfaceRef.view = it }
                     },
                     modifier = Modifier.matchParentSize(),
-                    onRelease = PreviewSurfaceView::release,
+                    onRelease = { surface ->
+                        if (surfaceRef.view === surface) surfaceRef.view = null
+                        surface.release()
+                    },
                     update = { surface ->
+                        surfaceRef.view = surface
                         when (mode) {
                             PreviewMode.TRACK -> surface.showRun()
                             PreviewMode.INSPECTION -> surface.show(
@@ -124,6 +159,57 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                                 detectTapGestures(onDoubleTap = { selectClip(RunnerClip.BACKFLIP) })
                             },
                     )
+                } else if (mode == PreviewMode.TRACK) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .pointerInteropFilter { event ->
+                                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                    swipeDetector.reset()
+                                    return@pointerInteropFilter false
+                                }
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_DOWN -> {
+                                        val index = event.actionIndex
+                                        swipeDetector.onDown(
+                                            event.getPointerId(index).toLong(),
+                                            event.getX(index),
+                                            event.getY(index),
+                                        )
+                                        true
+                                    }
+                                    MotionEvent.ACTION_POINTER_DOWN -> true
+                                    MotionEvent.ACTION_MOVE -> {
+                                        for (index in 0 until event.pointerCount) {
+                                            swipeDetector.onMove(
+                                                event.getPointerId(index).toLong(),
+                                                event.getX(index),
+                                                event.getY(index),
+                                            )?.let { direction ->
+                                                surfaceRef.view?.requestLaneMove(direction)
+                                            }
+                                        }
+                                        true
+                                    }
+                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                                        val index = event.actionIndex
+                                        swipeDetector.onUp(
+                                            event.getPointerId(index).toLong(),
+                                            event.getX(index),
+                                            event.getY(index),
+                                        )?.let { direction ->
+                                            surfaceRef.view?.requestLaneMove(direction)
+                                        }
+                                        true
+                                    }
+                                    MotionEvent.ACTION_CANCEL -> {
+                                        swipeDetector.reset()
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
+                    )
                 }
             }
 
@@ -147,6 +233,17 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                         Text(stringResource(R.string.run_track))
                     }
                 }
+            } else if (mode == PreviewMode.TRACK) {
+                Text(
+                    text = stringResource(R.string.swipe_lanes_hint),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 24.dp, end = 20.dp, top = 4.dp, bottom = if (isLandscape) 0.dp else 8.dp,
+                        ),
+                    color = SecondaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }
@@ -196,6 +293,8 @@ private fun PreviewHeader(
     }
 }
 
+private class SurfaceRef(var view: PreviewSurfaceView? = null)
+
 private class PreviewSurfaceView(
     context: Context,
     private val lifecycle: Lifecycle,
@@ -219,6 +318,8 @@ private class PreviewSurfaceView(
         renderer.show(model, yaw, clip, clipRequest, speed)
 
     fun showRun() = renderer.showRun()
+
+    fun requestLaneMove(direction: LaneDirection): Boolean = renderer.requestLaneMove(direction)
 
     fun release() {
         lifecycle.removeObserver(this)

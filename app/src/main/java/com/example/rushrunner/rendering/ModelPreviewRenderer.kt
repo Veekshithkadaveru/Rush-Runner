@@ -6,6 +6,8 @@ import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.MainThread
 import com.example.rushrunner.gameplay.EndlessTrack
+import com.example.rushrunner.gameplay.LaneDirection
+import com.example.rushrunner.gameplay.LaneMovement
 import com.google.android.filament.Box
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
@@ -28,6 +30,7 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -57,6 +60,7 @@ internal class ModelPreviewRenderer(
     private val transforms = engine.transformManager
     private val runnerPivot = entities.create().also { transforms.create(it) }
     private val runnerMatrix = FloatArray(16)
+    private val runnerLeanMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private val shadowMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private val assets = surfaceView.context.assets
     private val materials = UbershaderProvider(engine)
@@ -65,6 +69,7 @@ internal class ModelPreviewRenderer(
     private val displayHelper = DisplayHelper(surfaceView.context)
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
     private val track = EndlessTrack()
+    private val laneMovement = LaneMovement()
     private val trackFog = View.FogOptions().apply {
         distance = 20f
         density = 0.055f
@@ -76,6 +81,7 @@ internal class ModelPreviewRenderer(
     private val loadedAssets = mutableListOf<FilamentAsset>()
     private val models = mutableMapOf<PreviewModel, LoadedModel>()
     private var runnerShadow: FilamentAsset? = null
+    private var riggedRunnerRoot = 0
     private var visibleModel: LoadedModel? = null
     private var previewModel: PreviewModel? = null
     private var trackRoad: TrackRoad? = null
@@ -85,6 +91,11 @@ internal class ModelPreviewRenderer(
     private var selectedClipRequest = -1
     private var reportedActiveClip = initialRunnerClip
     private var appliedYaw = Float.NaN
+    private var appliedX = Float.NaN
+    private var appliedBankDeg = Float.NaN
+    private var appliedTurnDeg = Float.NaN
+    private var cameraX = 0f
+    private var appliedCameraX = Float.NaN
     private var skybox: Skybox? = null
     private var ambientLight: IndirectLight? = null
     private val previewLights = mutableListOf<Int>()
@@ -186,9 +197,18 @@ internal class ModelPreviewRenderer(
         road.show()
         city.show()
         setTrackEnvironment(true)
+        laneMovement.reset()
+        cameraX = 0f
+        appliedCameraX = Float.NaN
         positionRunner(180f)
+        updateChaseCamera()
         runAnimation?.playback?.paused = !active
         restartFrames()
+    }
+
+    fun requestLaneMove(direction: LaneDirection): Boolean {
+        if (closed || !running || !active) return false
+        return laneMovement.requestMove(direction)
     }
 
     fun resume() {
@@ -320,6 +340,7 @@ internal class ModelPreviewRenderer(
             null
         }
         val runnerAnimation = if (model == PreviewModel.RIGGED_RUNNER && instance.skinCount > 0) {
+            riggedRunnerRoot = asset.root
             val pelvis = transforms.getInstance(asset.getFirstEntityByName("pelvis"))
             // Keep both playheads while sharing the same rig, skin and native animator.
             runAnimation = RunnerPosePlayer(animator, transforms, pelvis).apply {
@@ -369,12 +390,39 @@ internal class ModelPreviewRenderer(
 
     private fun positionRunner(yaw: Float) {
         // This lift clears the small sole dip between the Run clip's baked contact poses.
+        val x = if (running) laneMovement.currentX else 0f
         val lift = if (running) RUN_SOLE_LIFT else 0f
-        if (appliedYaw == yaw && runnerMatrix[13] == lift) return
-        Matrix.setRotateM(runnerMatrix, 0, yaw, 0f, 1f, 0f)
-        runnerMatrix[13] = lift
-        transforms.setTransform(transforms.getInstance(runnerPivot), runnerMatrix)
-        appliedYaw = yaw
+        if (appliedYaw != yaw || appliedX != x || runnerMatrix[13] != lift) {
+            Matrix.setRotateM(runnerMatrix, 0, yaw, 0f, 1f, 0f)
+            runnerMatrix[12] = x
+            runnerMatrix[13] = lift
+            transforms.setTransform(transforms.getInstance(runnerPivot), runnerMatrix)
+            appliedYaw = yaw
+            appliedX = x
+        }
+
+        // Apply visual bank and heading turn to the runner mesh only so the ground shadow stays flat.
+        val bankDeg = if (running) laneMovement.bankFactor * MAX_LANE_BANK_DEGREES else 0f
+        val turnDeg = if (running) -laneMovement.bankFactor * MAX_LANE_TURN_DEGREES else 0f
+        if (riggedRunnerRoot != 0 && (appliedBankDeg != bankDeg || appliedTurnDeg != turnDeg)) {
+            Matrix.setIdentityM(runnerLeanMatrix, 0)
+            if (bankDeg != 0f || turnDeg != 0f) {
+                val bankRad = Math.toRadians(bankDeg.toDouble())
+                runnerLeanMatrix[13] = (abs(sin(bankRad)) * BANK_SOLE_CLEARANCE_METERS).toFloat()
+                Matrix.rotateM(runnerLeanMatrix, 0, turnDeg, 0f, 1f, 0f)
+                Matrix.rotateM(runnerLeanMatrix, 0, bankDeg, 0f, 0f, 1f)
+            }
+            transforms.setTransform(transforms.getInstance(riggedRunnerRoot), runnerLeanMatrix)
+            appliedBankDeg = bankDeg
+            appliedTurnDeg = turnDeg
+        }
+    }
+
+    private fun updateChaseCamera() {
+        if (!running || appliedCameraX == cameraX) return
+        val eyeX = cameraX.toDouble()
+        camera.lookAt(eyeX, 2.75, 4.6, eyeX, 1.55, -6.0, 0.0, 1.0, 0.0)
+        appliedCameraX = cameraX
     }
 
     private fun restartFrames() {
@@ -389,7 +437,8 @@ internal class ModelPreviewRenderer(
         if (aspect <= 0.0) return
 
         if (running) {
-            camera.lookAt(0.0, 3.2, 6.0, 0.0, 2.0, -6.0, 0.0, 1.0, 0.0)
+            appliedCameraX = Float.NaN
+            updateChaseCamera()
             // Portrait needs a minimum width for the outside lanes. Landscape keeps headroom.
             val halfHeight = maxOf(CHASE_HALF_HEIGHT, CHASE_HALF_WIDTH / aspect)
             val verticalFov = Math.toDegrees(2.0 * atan(halfHeight))
@@ -455,6 +504,14 @@ internal class ModelPreviewRenderer(
             lastFrameNanos = frameTimeNanos
             delta
         }
+        if (running) {
+            laneMovement.advance(elapsedNanos)
+            if (elapsedNanos > 0L) {
+                val targetCameraX = laneMovement.currentX * CAMERA_FOLLOW_FACTOR
+                val alpha = 1.0 - exp(-CAMERA_FOLLOW_RATE * elapsedNanos / NANOS_PER_SECOND)
+                cameraX += ((targetCameraX - cameraX) * alpha).toFloat()
+            }
+        }
         val runner = currentRunnerAnimation
         runner?.playback?.advance(elapsedNanos)
         model.coinAnimation?.advance(elapsedNanos)
@@ -464,6 +521,8 @@ internal class ModelPreviewRenderer(
             if (running) {
                 trackRoad?.update(track)
                 trackCity?.update(track)
+                positionRunner(180f)
+                updateChaseCamera()
             }
             runner?.apply()
             model.coinAnimation?.apply()
@@ -552,6 +611,11 @@ internal class ModelPreviewRenderer(
         const val RUNNER_CAMERA_ELEVATION = 10.0
         const val RUN_SOLE_LIFT = 0.004f
         const val RUN_SHADOW_LIFT = 0.006f
+        const val MAX_LANE_BANK_DEGREES = 14f
+        const val MAX_LANE_TURN_DEGREES = 20f
+        const val BANK_SOLE_CLEARANCE_METERS = 0.22f
+        const val CAMERA_FOLLOW_FACTOR = 0.70f
+        const val CAMERA_FOLLOW_RATE = 14.0
         const val PREVIEW_SKY_RED = 0.004f
         const val PREVIEW_SKY_GREEN = 0.008f
         const val PREVIEW_SKY_BLUE = 0.018f
