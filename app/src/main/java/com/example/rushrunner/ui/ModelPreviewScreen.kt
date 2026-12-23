@@ -51,6 +51,7 @@ import com.example.rushrunner.BuildConfig
 import com.example.rushrunner.R
 import com.example.rushrunner.gameplay.LaneDirection
 import com.example.rushrunner.gameplay.SwipeDetector
+import com.example.rushrunner.gameplay.SwipeDirection
 import com.example.rushrunner.rendering.ModelPreviewRenderer
 import com.example.rushrunner.rendering.PreviewModel
 import com.example.rushrunner.rendering.PreviewSpeed
@@ -186,7 +187,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                                                 event.getX(index),
                                                 event.getY(index),
                                             )?.let { direction ->
-                                                surfaceRef.view?.requestLaneMove(direction)
+                                                surfaceRef.view?.dispatchSwipe(direction)
                                             }
                                         }
                                         true
@@ -198,7 +199,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                                             event.getX(index),
                                             event.getY(index),
                                         )?.let { direction ->
-                                            surfaceRef.view?.requestLaneMove(direction)
+                                            surfaceRef.view?.dispatchSwipe(direction)
                                         }
                                         true
                                     }
@@ -235,7 +236,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                 }
             } else if (mode == PreviewMode.TRACK) {
                 Text(
-                    text = stringResource(R.string.swipe_lanes_hint),
+                    text = stringResource(R.string.track_controls_hint),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
@@ -319,7 +320,13 @@ private class PreviewSurfaceView(
 
     fun showRun() = renderer.showRun()
 
-    fun requestLaneMove(direction: LaneDirection): Boolean = renderer.requestLaneMove(direction)
+    fun dispatchSwipe(direction: SwipeDirection) {
+        when (direction) {
+            SwipeDirection.LEFT -> renderer.requestLaneMove(LaneDirection.LEFT)
+            SwipeDirection.RIGHT -> renderer.requestLaneMove(LaneDirection.RIGHT)
+            SwipeDirection.UP -> renderer.requestJump()
+        }
+    }
 
     fun release() {
         lifecycle.removeObserver(this)

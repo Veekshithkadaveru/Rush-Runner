@@ -6,6 +6,7 @@ import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.MainThread
 import com.example.rushrunner.gameplay.EndlessTrack
+import com.example.rushrunner.gameplay.JumpMovement
 import com.example.rushrunner.gameplay.LaneDirection
 import com.example.rushrunner.gameplay.LaneMovement
 import com.google.android.filament.Box
@@ -16,6 +17,7 @@ import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.Skybox
 import com.google.android.filament.SwapChain
+import com.google.android.filament.Texture
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
@@ -25,6 +27,7 @@ import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
+import com.google.android.filament.utils.KTX1Loader
 import com.google.android.filament.utils.Utils
 import java.nio.ByteBuffer
 import kotlin.math.abs
@@ -70,11 +73,14 @@ internal class ModelPreviewRenderer(
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
     private val track = EndlessTrack()
     private val laneMovement = LaneMovement()
+    private val jumpMovement = JumpMovement()
     private val trackFog = View.FogOptions().apply {
-        distance = 20f
-        density = 0.055f
+        distance = 33f
+        // All pooled scenery fits inside this distance. The sky has its own haze.
+        cutOffDistance = 250f
+        density = 0.038f
         heightFalloff = 0f
-        color = floatArrayOf(TRACK_SKY_RED, TRACK_SKY_GREEN, TRACK_SKY_BLUE)
+        color = floatArrayOf(0.27f, 0.43f, 0.55f)
     }
 
     private var swapChain: SwapChain? = null
@@ -86,17 +92,21 @@ internal class ModelPreviewRenderer(
     private var previewModel: PreviewModel? = null
     private var trackRoad: TrackRoad? = null
     private var trackCity: TrackCity? = null
-    private var runAnimation: RunnerPosePlayer? = null
+    private var trackAnimation: RunnerPosePlayer? = null
     private var running = false
+    private var jumpRequested = false
     private var selectedClipRequest = -1
     private var reportedActiveClip = initialRunnerClip
     private var appliedYaw = Float.NaN
     private var appliedX = Float.NaN
     private var appliedBankDeg = Float.NaN
     private var appliedTurnDeg = Float.NaN
+    private var appliedHeight = Float.NaN
     private var cameraX = 0f
     private var appliedCameraX = Float.NaN
-    private var skybox: Skybox? = null
+    private var previewSkybox: Skybox? = null
+    private var trackSkybox: Skybox? = null
+    private var trackSkyTexture: Texture? = null
     private var ambientLight: IndirectLight? = null
     private val previewLights = mutableListOf<Int>()
     private var citySun = 0
@@ -111,7 +121,7 @@ internal class ModelPreviewRenderer(
     private var submittedFrames = 0
 
     private val currentRunnerAnimation: RunnerPosePlayer?
-        get() = if (running) runAnimation else visibleModel?.runnerAnimation
+        get() = if (running) trackAnimation else visibleModel?.runnerAnimation
 
     init {
         try {
@@ -198,17 +208,24 @@ internal class ModelPreviewRenderer(
         city.show()
         setTrackEnvironment(true)
         laneMovement.reset()
+        jumpMovement.reset()
         cameraX = 0f
         appliedCameraX = Float.NaN
         positionRunner(180f)
         updateChaseCamera()
-        runAnimation?.playback?.paused = !active
+        trackAnimation?.reset(RunnerClip.RUN, paused = !active)
         restartFrames()
     }
 
     fun requestLaneMove(direction: LaneDirection): Boolean {
         if (closed || !running || !active) return false
         return laneMovement.requestMove(direction)
+    }
+
+    fun requestJump(): Boolean {
+        if (closed || !running || !active || jumpRequested || jumpMovement.isAirborne) return false
+        jumpRequested = true
+        return true
     }
 
     fun resume() {
@@ -245,7 +262,9 @@ internal class ModelPreviewRenderer(
 
         scene.skybox = null
         scene.indirectLight = null
-        skybox?.let(engine::destroySkybox)
+        previewSkybox?.let(engine::destroySkybox)
+        trackSkybox?.let(engine::destroySkybox)
+        trackSkyTexture?.let(engine::destroyTexture)
         ambientLight?.let(engine::destroyIndirectLight)
         previewLights.forEach(::destroyLight)
         if (citySun != 0) destroyLight(citySun)
@@ -258,8 +277,8 @@ internal class ModelPreviewRenderer(
     }
 
     private fun lightScene() {
-        skybox = Skybox.Builder().color(PREVIEW_SKY_RED, PREVIEW_SKY_GREEN, PREVIEW_SKY_BLUE, 1f).build(engine)
-        scene.skybox = skybox
+        previewSkybox = Skybox.Builder().color(PREVIEW_SKY_RED, PREVIEW_SKY_GREEN, PREVIEW_SKY_BLUE, 1f).build(engine)
+        scene.skybox = previewSkybox
         ambientLight = IndirectLight.Builder()
             .irradiance(1, floatArrayOf(1.0f, 0.96f, 0.9f))
             .intensity(PREVIEW_AMBIENT_INTENSITY)
@@ -289,11 +308,29 @@ internal class ModelPreviewRenderer(
         )
 
         citySun = entities.create()
+        val cityShadows = LightManager.ShadowOptions().apply {
+            mapSize = 1024
+            shadowFar = 42f
+            stable = true
+        }
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .direction(0.62f, -0.76f, -0.37f)
-            .color(1.0f, 0.95f, 0.85f)
-            .intensity(36_500.0f)
+            .direction(0.28f, -0.85f, -0.53f)
+            .color(1.0f, 0.97f, 0.90f)
+            .intensity(28_000.0f)
+            .castShadows(true)
+            .shadowOptions(cityShadows)
             .build(engine, citySun)
+    }
+
+    private fun loadTrackSkybox(): Skybox {
+        trackSkybox?.let { return it }
+        val bytes = assets.open("models/city/daylight.ktx").use { it.readBytes() }
+        val buffer = ByteBuffer.allocateDirect(bytes.size)
+        buffer.put(bytes)
+        buffer.flip()
+        val texture = KTX1Loader.createTexture(engine, buffer)
+        trackSkyTexture = texture
+        return Skybox.Builder().environment(texture).build(engine).also { trackSkybox = it }
     }
 
     private fun addPreviewLight(builder: LightManager.Builder) {
@@ -316,6 +353,11 @@ internal class ModelPreviewRenderer(
         val asset = checkNotNull(assetLoader.createAsset(buffer)) { "Could not load $path" }
         loadedAssets.add(asset)
         resourceLoader.loadResources(asset)
+        // The runner has an authored ground shadow shared by inspection and gameplay.
+        val renderables = engine.renderableManager
+        for (entity in asset.renderableEntities) {
+            renderables.setCastShadows(renderables.getInstance(entity), false)
+        }
         return asset
     }
 
@@ -343,9 +385,7 @@ internal class ModelPreviewRenderer(
             riggedRunnerRoot = asset.root
             val pelvis = transforms.getInstance(asset.getFirstEntityByName("pelvis"))
             // Keep both playheads while sharing the same rig, skin and native animator.
-            runAnimation = RunnerPosePlayer(animator, transforms, pelvis).apply {
-                reset(RunnerClip.RUN, paused = true)
-            }
+            trackAnimation = RunnerPosePlayer(animator, transforms, pelvis, defaultClip = RunnerClip.RUN)
             RunnerPosePlayer(animator, transforms, pelvis)
         } else {
             null
@@ -369,16 +409,16 @@ internal class ModelPreviewRenderer(
 
     private fun setTrackEnvironment(enabled: Boolean) {
         running = enabled
+        scene.skybox = if (enabled) loadTrackSkybox() else previewSkybox
         if (enabled) {
-            skybox?.setColor(TRACK_SKY_RED, TRACK_SKY_GREEN, TRACK_SKY_BLUE, 1f)
             previewLights.forEach(scene::removeEntity)
             scene.addEntity(citySun)
         } else {
-            skybox?.setColor(PREVIEW_SKY_RED, PREVIEW_SKY_GREEN, PREVIEW_SKY_BLUE, 1f)
             scene.removeEntity(citySun)
             previewLights.forEach(scene::addEntity)
         }
         ambientLight?.intensity = if (enabled) CITY_AMBIENT_INTENSITY else PREVIEW_AMBIENT_INTENSITY
+        view.setShadowingEnabled(enabled)
         trackFog.enabled = enabled
         view.fogOptions = trackFog
 
@@ -401,20 +441,23 @@ internal class ModelPreviewRenderer(
             appliedX = x
         }
 
-        // Apply visual bank and heading turn to the runner mesh only so the ground shadow stays flat.
+        // Height and lean affect the runner mesh. The shadow follows X on the ground.
         val bankDeg = if (running) laneMovement.bankFactor * MAX_LANE_BANK_DEGREES else 0f
         val turnDeg = if (running) -laneMovement.bankFactor * MAX_LANE_TURN_DEGREES else 0f
-        if (riggedRunnerRoot != 0 && (appliedBankDeg != bankDeg || appliedTurnDeg != turnDeg)) {
+        val height = if (running) jumpMovement.heightMeters else 0f
+        if (riggedRunnerRoot != 0 && (appliedBankDeg != bankDeg || appliedTurnDeg != turnDeg || appliedHeight != height)) {
             Matrix.setIdentityM(runnerLeanMatrix, 0)
+            runnerLeanMatrix[13] = height
             if (bankDeg != 0f || turnDeg != 0f) {
                 val bankRad = Math.toRadians(bankDeg.toDouble())
-                runnerLeanMatrix[13] = (abs(sin(bankRad)) * BANK_SOLE_CLEARANCE_METERS).toFloat()
+                runnerLeanMatrix[13] += (abs(sin(bankRad)) * BANK_SOLE_CLEARANCE_METERS).toFloat()
                 Matrix.rotateM(runnerLeanMatrix, 0, turnDeg, 0f, 1f, 0f)
                 Matrix.rotateM(runnerLeanMatrix, 0, bankDeg, 0f, 0f, 1f)
             }
             transforms.setTransform(transforms.getInstance(riggedRunnerRoot), runnerLeanMatrix)
             appliedBankDeg = bankDeg
             appliedTurnDeg = turnDeg
+            appliedHeight = height
         }
     }
 
@@ -504,16 +547,8 @@ internal class ModelPreviewRenderer(
             lastFrameNanos = frameTimeNanos
             delta
         }
-        if (running) {
-            laneMovement.advance(elapsedNanos)
-            if (elapsedNanos > 0L) {
-                val targetCameraX = laneMovement.currentX * CAMERA_FOLLOW_FACTOR
-                val alpha = 1.0 - exp(-CAMERA_FOLLOW_RATE * elapsedNanos / NANOS_PER_SECOND)
-                cameraX += ((targetCameraX - cameraX) * alpha).toFloat()
-            }
-        }
         val runner = currentRunnerAnimation
-        runner?.playback?.advance(elapsedNanos)
+        if (running) advanceTrackRunner(elapsedNanos) else runner?.playback?.advance(elapsedNanos)
         model.coinAnimation?.advance(elapsedNanos)
 
         val submitted = renderer.beginFrame(surface, frameTimeNanos)
@@ -537,6 +572,29 @@ internal class ModelPreviewRenderer(
             }
         }
         updateFps(frameTimeNanos, submitted)
+    }
+
+    private fun advanceTrackRunner(elapsedNanos: Long) {
+        laneMovement.advance(elapsedNanos)
+        if (elapsedNanos > 0L) {
+            val targetCameraX = laneMovement.currentX * CAMERA_FOLLOW_FACTOR
+            val alpha = 1.0 - exp(-CAMERA_FOLLOW_RATE * elapsedNanos / NANOS_PER_SECOND)
+            cameraX += ((targetCameraX - cameraX) * alpha).toFloat()
+        }
+
+        val playback = trackAnimation?.playback
+        if (jumpRequested) {
+            // Start on this frame so the previous frame's time does not count toward flight.
+            jumpRequested = false
+            jumpMovement.requestJump()
+            playback?.startJump()
+            return
+        }
+
+        val landed = jumpMovement.advance(elapsedNanos)
+        if (landed) playback?.reset(RunnerClip.LAND)
+        val poseStep = if (landed) jumpMovement.landingRemainderNanos else elapsedNanos
+        playback?.advanceTrack(poseStep, jumpMovement.flightProgress)
     }
 
     private fun updateFps(frameTimeNanos: Long, submitted: Boolean) {
@@ -577,6 +635,7 @@ internal class ModelPreviewRenderer(
     private fun resetFrameClocks() {
         lastFrameNanos = 0L
         track.resetFrameClock()
+        jumpRequested = false
     }
 
     private class LoadedModel(
@@ -619,11 +678,8 @@ internal class ModelPreviewRenderer(
         const val PREVIEW_SKY_RED = 0.004f
         const val PREVIEW_SKY_GREEN = 0.008f
         const val PREVIEW_SKY_BLUE = 0.018f
-        const val TRACK_SKY_RED = 0.135f
-        const val TRACK_SKY_GREEN = 0.29f
-        const val TRACK_SKY_BLUE = 0.51f
         const val PREVIEW_AMBIENT_INTENSITY = 8_000.0f
-        const val CITY_AMBIENT_INTENSITY = 11_000.0f
+        const val CITY_AMBIENT_INTENSITY = 8_300.0f
         val CHASE_HALF_WIDTH = tan(Math.toRadians(58.0) * 0.5)
         val CHASE_HALF_HEIGHT = tan(Math.toRadians(55.0) * 0.5)
 

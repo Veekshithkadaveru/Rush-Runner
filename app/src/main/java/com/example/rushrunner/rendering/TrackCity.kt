@@ -61,9 +61,13 @@ internal class TrackCity(
                     val sectionRoot = sectionRoots[index / module.copiesPerSection]
                     roots[index] = instance.root
                     transforms.setParent(transforms.getInstance(roots[index]), transforms.getInstance(sectionRoot))
-                    renderables[renderableIndex++] = checkNotNull(instance.entities.singleOrNull(renderableManager::hasComponent)) {
+                    val entity = checkNotNull(instance.entities.singleOrNull(renderableManager::hasComponent)) {
                         "Expected one renderable for instance $index of $path"
                     }
+                    val renderable = renderableManager.getInstance(entity)
+                    renderableManager.setCastShadows(renderable, module != CityModule.SIDEWALK)
+                    renderableManager.setReceiveShadows(renderable, true)
+                    renderables[renderableIndex++] = entity
                 }
                 asset.releaseSourceData()
             }

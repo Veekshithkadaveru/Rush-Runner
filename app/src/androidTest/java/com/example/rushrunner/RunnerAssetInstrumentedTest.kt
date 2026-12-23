@@ -65,7 +65,10 @@ class RunnerAssetInstrumentedTest {
         val durations = (0 until animator.animationCount).associate { index ->
             animator.getAnimationName(index) to animator.getAnimationDuration(index)
         }
-        assertEquals(setOf("Idle", "Run", "HeadphoneAdjust", "LookAround", "Stretch", "Backflip", "Victory"), durations.keys)
+        assertEquals(
+            setOf("Idle", "Run", "HeadphoneAdjust", "LookAround", "Stretch", "Backflip", "Victory", "Jump", "Land"),
+            durations.keys,
+        )
         assertEquals(animator.animationCount, durations.size)
         assertTrue(durations.values.all { it.isFinite() && it > 0f })
         assertEquals("Idle duration", 4.00f, durations["Idle"] ?: -1f, 0.05f)
@@ -75,6 +78,8 @@ class RunnerAssetInstrumentedTest {
         assertEquals("Stretch duration", 3.60f, durations["Stretch"] ?: -1f, 0.02f)
         assertEquals("Backflip duration", 1.50f, durations["Backflip"] ?: -1f, 0.02f)
         assertEquals("Victory duration", 2.00f, durations["Victory"] ?: -1f, 0.02f)
+        assertEquals("Jump duration", 0.60f, durations["Jump"] ?: -1f, 0.002f)
+        assertEquals("Land duration", 0.20f, durations["Land"] ?: -1f, 0.002f)
         for (index in 0 until animator.animationCount) {
             val duration = animator.getAnimationDuration(index)
             animator.applyAnimation(index, 0f)
@@ -127,6 +132,42 @@ class RunnerAssetInstrumentedTest {
     }
 
     @Test
+    fun gameplayClipsKeepTheRootFixedAndMatchAtTheHandoffs() {
+        val rigged = load("models/runner_animated.glb")
+        val animator = rigged.instance.animator
+        val indices = (0 until animator.animationCount).associateBy(animator::getAnimationName)
+        val transforms = engine.transformManager
+        val joints = rigged.instance.getJointsAt(0).associate {
+            rigged.getName(it) to transforms.getInstance(it)
+        }
+        val root = joints.getValue("root")
+        val restRoot = transforms.getTransform(root, FloatArray(16))
+        val matrix = FloatArray(16)
+
+        for (clip in listOf("Jump", "Land")) {
+            val index = indices.getValue(clip)
+            val duration = animator.getAnimationDuration(index)
+            for (sample in 0..60) {
+                animator.applyAnimation(index, duration * (sample / 60f))
+                assertArrayEquals("$clip root at sample $sample", restRoot, transforms.getTransform(root, matrix), 1e-4f)
+            }
+        }
+
+        fun checkHandoff(source: String, destination: String, destinationTime: Float) {
+            val sourceIndex = indices.getValue(source)
+            animator.applyAnimation(sourceIndex, animator.getAnimationDuration(sourceIndex))
+            val endPose = joints.mapValues { (_, joint) -> transforms.getTransform(joint, FloatArray(16)) }
+            animator.applyAnimation(indices.getValue(destination), destinationTime)
+            for ((name, joint) in joints) {
+                assertArrayEquals("$source → $destination at $name", endPose.getValue(name), transforms.getTransform(joint, matrix), 1e-4f)
+            }
+        }
+
+        checkHandoff("Jump", "Land", 0f)
+        checkHandoff("Land", "Run", 11f / 30f)
+    }
+
+    @Test
     fun transitionsKeepJointRotationsContinuous() {
         val rigged = load("models/runner_animated.glb")
         val transforms = engine.transformManager
@@ -167,12 +208,20 @@ class RunnerAssetInstrumentedTest {
                 }
                 player.playback.advance(4_166_667L)
             }
+            // This test updates the skin without frames that would normally drain the queue.
+            engine.flushAndWait()
         }
 
         for (source in RunnerClip.entries) {
+            val startMillis = when (source) {
+                RunnerClip.BACKFLIP -> 580
+                RunnerClip.LAND -> 70
+                RunnerClip.JUMP -> 180
+                else -> 400
+            }
             for (destination in RunnerClip.entries) {
                 if (source != destination) {
-                    checkTransition(source, destination, if (source == RunnerClip.BACKFLIP) 580 else 400, false)
+                    checkTransition(source, destination, startMillis, false)
                 }
             }
         }

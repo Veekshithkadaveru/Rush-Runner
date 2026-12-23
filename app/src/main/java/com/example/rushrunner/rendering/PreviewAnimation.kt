@@ -15,6 +15,8 @@ internal enum class RunnerClip(
     STRETCH("Stretch", looping = false, secondaryIdle = true),
     BACKFLIP("Backflip", looping = false),
     VICTORY("Victory", looping = false, secondaryIdle = true),
+    JUMP("Jump", looping = false),
+    LAND("Land", looping = false),
 }
 
 internal enum class PreviewSpeed(val multiplier: Double) {
@@ -40,12 +42,13 @@ internal fun advanceLoop(playheadNanos: Long, elapsedNanos: Long, durationNanos:
     return (playheadNanos + elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)) % durationNanos
 }
 
-/** Clip and transition clocks for the rigged preview. All times are in nanoseconds. */
+/** Clip and transition clocks for the rigged runner. All times are in nanoseconds. */
 internal class RunnerPlayback(
     count: Int,
     nameAt: (Int) -> String,
     durationAt: (Int) -> Float,
     private val random: Random = Random.Default,
+    private val defaultClip: RunnerClip = RunnerClip.IDLE,
 ) {
     private val indices = IntArray(RunnerClip.entries.size) { -1 }
     private val durations = LongArray(RunnerClip.entries.size)
@@ -83,7 +86,7 @@ internal class RunnerPlayback(
         reset()
     }
 
-    fun reset(clip: RunnerClip = RunnerClip.IDLE) {
+    fun reset(clip: RunnerClip = defaultClip) {
         sampleCount = 0
         pendingClip = null
         startClip(resolve(clip))
@@ -92,6 +95,10 @@ internal class RunnerPlayback(
     fun select(clip: RunnerClip) {
         pendingClip = null
         startClip(resolve(clip))
+    }
+
+    fun startJump() {
+        if (isAvailable(RunnerClip.JUMP)) startClip(RunnerClip.JUMP, blendNanos = TAKEOFF_BLEND_NANOS)
     }
 
     fun clipAt(sample: Int): RunnerClip = checkNotNull(clips[sample])
@@ -111,16 +118,7 @@ internal class RunnerPlayback(
         val realStep = elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)
         val animationStep = (realStep * speed.multiplier).roundToLong()
         val wasBlending = sampleCount > 1
-        for (sample in 0 until sampleCount) {
-            val clip = clipAt(sample)
-            val duration = durations[clip.ordinal]
-            val nextTime = playheads[sample] + animationStep
-            playheads[sample] = if (clip.looping) nextTime % duration else nextTime.coerceAtMost(duration)
-        }
-        if (wasBlending) {
-            elapsedBlendNanos += animationStep
-            if (elapsedBlendNanos >= blendDurationNanos) finishBlend()
-        }
+        advanceSamples(animationStep)
         val clip = activeClip ?: return
         if (!clip.looping && playheads[sampleCount - 1] == durations[clip.ordinal]) {
             if (pendingClip == null && isAvailable(RunnerClip.IDLE)) startClip(RunnerClip.IDLE)
@@ -130,15 +128,51 @@ internal class RunnerPlayback(
         }
     }
 
+    fun advanceTrack(elapsedNanos: Long, flightProgress: Float) {
+        if (paused || sampleCount == 0) return
+
+        var step = elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)
+        if (activeClip == RunnerClip.LAND) {
+            val remaining = durations[RunnerClip.LAND.ordinal] - playheads[sampleCount - 1]
+            if (step >= remaining) {
+                reset(RunnerClip.RUN)
+                if (activeClip == RunnerClip.RUN) {
+                    // Land's last pose matches Run's frame 11 at 30 fps.
+                    playheads[0] = RUN_AFTER_LAND_NANOS % durations[RunnerClip.RUN.ordinal]
+                }
+                step -= remaining
+            }
+        }
+        advanceSamples(step)
+        if (activeClip == RunnerClip.JUMP) {
+            val duration = durations[RunnerClip.JUMP.ordinal]
+            playheads[sampleCount - 1] = (duration.toDouble() * flightProgress).roundToLong()
+        }
+    }
+
+    private fun advanceSamples(animationStep: Long) {
+        for (sample in 0 until sampleCount) {
+            val clip = clipAt(sample)
+            val duration = durations[clip.ordinal]
+            val nextTime = playheads[sample] + animationStep
+            playheads[sample] = if (clip.looping) nextTime % duration else nextTime.coerceAtMost(duration)
+        }
+        if (sampleCount > 1) {
+            elapsedBlendNanos += animationStep
+            if (elapsedBlendNanos >= blendDurationNanos) finishBlend()
+        }
+    }
+
     private fun isAvailable(clip: RunnerClip): Boolean = indices[clip.ordinal] >= 0
 
     private fun resolve(clip: RunnerClip): RunnerClip? = when {
         isAvailable(clip) -> clip
+        isAvailable(defaultClip) -> defaultClip
         isAvailable(RunnerClip.IDLE) -> RunnerClip.IDLE
         else -> null
     }
 
-    private fun startClip(clip: RunnerClip?, rapidRequest: Boolean = false) {
+    private fun startClip(clip: RunnerClip?, blendNanos: Long = STANDARD_BLEND_NANOS) {
         idleRemainingNanos = if (clip == RunnerClip.IDLE && secondaryClips.isNotEmpty()) {
             IDLE_INTERVAL_NANOS
         } else {
@@ -163,7 +197,7 @@ internal class RunnerPlayback(
         // Rebase from the currently visible blend so the next transition starts at that same pose.
         for (sample in 0 until sampleCount) sourceWeights[sample] = weightAt(sample)
         writeTarget(clip, sampleCount)
-        blendDurationNanos = if (interrupting || rapidRequest) INTERRUPT_BLEND_NANOS else STANDARD_BLEND_NANOS
+        blendDurationNanos = if (interrupting) minOf(blendNanos, INTERRUPT_BLEND_NANOS) else blendNanos
     }
 
     private fun writeTarget(clip: RunnerClip, position: Int) {
@@ -183,7 +217,7 @@ internal class RunnerPlayback(
         elapsedBlendNanos = 0L
         val next = pendingClip
         pendingClip = null
-        if (next != null) startClip(next, rapidRequest = true)
+        if (next != null) startClip(next, blendNanos = INTERRUPT_BLEND_NANOS)
     }
 
     private fun playSecondaryIdle() {
@@ -203,6 +237,8 @@ internal class RunnerPlayback(
     private companion object {
         const val STANDARD_BLEND_NANOS = 270_000_000L
         const val INTERRUPT_BLEND_NANOS = 200_000_000L
+        const val TAKEOFF_BLEND_NANOS = 80_000_000L
+        const val RUN_AFTER_LAND_NANOS = 366_666_667L
         const val IDLE_INTERVAL_NANOS = 5_000_000_000L
     }
 }

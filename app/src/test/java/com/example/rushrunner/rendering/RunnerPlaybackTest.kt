@@ -9,17 +9,19 @@ import org.junit.Test
 
 class RunnerPlaybackTest {
     @Test
-    fun resolvesAllSevenClipsByExactNameRegardlessOfOrder() {
-        val names = listOf("Idle", "run", "Backflip", "HeadphoneAdjust", "Victory", "Run", "LookAround", "Stretch")
+    fun resolvesAllClipsByExactNameRegardlessOfOrder() {
+        val names = listOf("Idle", "run", "Backflip", "HeadphoneAdjust", "Victory", "Run", "Land", "LookAround", "Stretch", "Jump")
         val playback = RunnerPlayback(names.size, names::get, { 2f })
         val indexByClip = listOf(
             RunnerClip.IDLE to 0,
             RunnerClip.RUN to 5,
             RunnerClip.HEADPHONE_ADJUST to 3,
-            RunnerClip.LOOK_AROUND to 6,
-            RunnerClip.STRETCH to 7,
+            RunnerClip.LOOK_AROUND to 7,
+            RunnerClip.STRETCH to 8,
             RunnerClip.BACKFLIP to 2,
             RunnerClip.VICTORY to 4,
+            RunnerClip.JUMP to 9,
+            RunnerClip.LAND to 6,
         )
         for ((clip, index) in indexByClip) {
             playback.reset(clip)
@@ -232,9 +234,65 @@ class RunnerPlaybackTest {
         assertEquals(0, noIdle.sampleCount)
     }
 
-    private fun samplePlayback(): RunnerPlayback {
+    @Test
+    fun trackJumpFollowsFlightProgressAndWaitsForTouchdown() {
+        val playback = samplePlayback(defaultClip = RunnerClip.RUN)
+        playback.startJump()
+        assertEquals(RunnerClip.JUMP, playback.activeClip)
+        assertEquals(0f, playback.weightAt(1), 0f)
+
+        val duration = durationOf(RunnerClip.JUMP)
+        playback.advanceTrack(40_000_000L, 0.25f)
+        assertEquals(0.5f, playback.weightAt(1), 1e-6f)
+        assertEquals(duration / 4, playback.timeAt(1))
+        playback.advanceTrack(40_000_000L, 0.5f)
+        assertEquals(1, playback.sampleCount)
+        assertEquals(duration / 2, playback.timeAt(0))
+
+        playback.paused = true
+        playback.advanceTrack(50_000_000L, 1f)
+        assertEquals(duration / 2, playback.timeAt(0))
+        playback.paused = false
+        repeat(20) { playback.advanceTrack(50_000_000L, 1f) }
+        assertEquals(RunnerClip.JUMP, playback.activeClip)
+        assertEquals(duration, playback.timeAt(0))
+    }
+
+    @Test
+    fun trackLandingReturnsToMatchingRunPoseAndCarriesRemainder() {
+        val playback = samplePlayback(defaultClip = RunnerClip.RUN)
+        playback.reset(RunnerClip.LAND)
+        repeat(3) { playback.advanceTrack(50_000_000L, 1f) }
+        playback.advanceTrack(20_000_000L, 1f)
+        assertEquals(RunnerClip.LAND, playback.activeClip)
+        val endOfLand = durationOf(RunnerClip.LAND) - playback.timeAt(0)
+        val remainder = 7_000_000L
+        playback.advanceTrack(endOfLand + remainder, 1f)
+        assertEquals(RunnerClip.RUN, playback.activeClip)
+        assertEquals(1, playback.sampleCount)
+        assertEquals(366_666_667L + remainder, playback.timeAt(0))
+
+        // A takeoff can also interrupt a landing once the runner is grounded.
+        playback.reset(RunnerClip.LAND)
+        playback.advanceTrack(45_000_000L, 1f)
+        playback.startJump()
+        assertEquals(RunnerClip.LAND, playback.clipAt(0))
+        assertEquals(RunnerClip.JUMP, playback.activeClip)
+    }
+
+    @Test
+    fun trackKeepsRunWhenTheJumpOrLandingClipIsMissing() {
+        val names = listOf("Idle", "Run")
+        val playback = RunnerPlayback(names.size, names::get, { 1f }, defaultClip = RunnerClip.RUN)
+        playback.startJump()
+        assertEquals(RunnerClip.RUN, playback.activeClip)
+        playback.reset(RunnerClip.LAND)
+        assertEquals(RunnerClip.RUN, playback.activeClip)
+    }
+
+    private fun samplePlayback(defaultClip: RunnerClip = RunnerClip.IDLE): RunnerPlayback {
         val clips = RunnerClip.entries
-        return RunnerPlayback(clips.size, { clips[it].gltfName }, { durationSeconds[it] }, Random(37))
+        return RunnerPlayback(clips.size, { clips[it].gltfName }, { durationSeconds[it] }, Random(37), defaultClip)
     }
 
     private fun durationOf(clip: RunnerClip): Long = animationDurationNanos(durationSeconds[clip.ordinal])
@@ -249,6 +307,6 @@ class RunnerPlaybackTest {
     }
 
     private companion object {
-        val durationSeconds = listOf(4.0f, 0.8f, 2.6f, 3.4f, 3.6f, 1.5f, 2.0f)
+        val durationSeconds = listOf(4.0f, 0.8f, 2.6f, 3.4f, 3.6f, 1.5f, 2.0f, 0.60f, 0.20f)
     }
 }

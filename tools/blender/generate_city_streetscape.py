@@ -101,15 +101,15 @@ def sidewalk_parts():
     curb, paving, ground = Part("Beveled limestone curbs"), Part("Staggered paving"), Part("Building aprons")
     profiles = ((4.50, 0), (4.50, 0.095), (4.555, WALK_HEIGHT), (4.80, WALK_HEIGHT))
     curb_colors = ("BAA792", "E1CCB1", "F0DFC6")
-    tile_colors = ("D8C7AE", "D0BEA9", "DCCBB5", "D4C3AC", "D8C8B4")
+    tile_colors = ("DCC7AA", "D2BCA3", "E1CDAF", "D6C1A6", "DBCAAE")
     for side in (-1, 1):
         for face, (inner, outer) in enumerate(zip(profiles, profiles[1:])):
             for start in range(0, int(SECTION_LENGTH), 3):
                 paving_strip(curb, side, inner, outer, start, start + 0.023, "C3AF99")
                 paving_strip(curb, side, inner, outer, start + 0.023, start + 3, curb_colors[face])
 
-        for x0, x1, color in ((4.80, 4.91, "ADAB9C"), (5.735, 5.76, "B9AA99"),
-                              (6.575, 6.60, "B9AA99"), (7.43, 7.60, "C2B19D")):
+        for x0, x1, color in ((4.80, 4.91, "889889"), (5.735, 5.76, "B9AA99"),
+                              (6.575, 6.60, "B9AA99"), (7.43, 7.60, "B88F72")):
             paving_strip(paving, side, (x0, WALK_HEIGHT), (x1, WALK_HEIGHT), 0, SECTION_LENGTH, color)
 
         for row, (inner, outer) in enumerate(((4.91, 5.735), (5.76, 6.575), (6.60, 7.43))):
@@ -176,11 +176,11 @@ def lamp_parts():
     return [base, pole, brackets, caps, glass, details]
 
 
-def foliage(name, center, radii, colors, seed):
+def foliage(name, center, radii, colors, seed, subdivisions=2):
     """A faceted crown with subtly varied corner colors and an irregular silhouette."""
     part = Part(name)
     bm = bmesh.new()
-    bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0)
+    bmesh.ops.create_icosphere(bm, subdivisions=subdivisions, radius=1.0)
     bm.verts.index_update()
     bm.normal_update()
     rng = Random(seed)
@@ -199,8 +199,8 @@ def foliage(name, center, radii, colors, seed):
 def tree_parts():
     planter, rim, soil, branches = (Part(name) for name in (
         "Terracotta planter", "Planter rim", "Planting soil", "Trunk and branches"))
-    planter.lathe(0, 0, ((0, 0.55), (0.07, 0.55), (0.12, 0.598), (0.39, 0.69)), "B58971")
-    rim.lathe(0, 0, ((0.367, 0.691), (0.421, 0.72), (0.462, 0.71), (0.47, 0.64)), "DAC4A8")
+    planter.lathe(0, 0, ((0, 0.55), (0.07, 0.55), (0.12, 0.598), (0.39, 0.69)), "B97B60")
+    rim.lathe(0, 0, ((0.367, 0.691), (0.421, 0.72), (0.462, 0.71), (0.47, 0.64)), "DFC19C")
     soil.lathe(0, 0, ((0.468, 0.593), (0.493, 0.593)), "857260")
     branches.tube(((0, 0, 0.47), (0.038, -0.05, 0.91), (-0.045, 0.016, 1.69),
                    (-0.125, 0.045, 2.64), (-0.105, -0.014, 3.75)), (0.125, 0.108, 0.090, 0.071, 0.043), "8B6A50")
@@ -208,8 +208,8 @@ def tree_parts():
                   (0.071, 0.063, 0.031), "927459")
     branches.tube(((-0.10, 0.03, 2.34), (-0.28, -0.26, 2.76), (-0.42, -0.45, 3.47)),
                   (0.06, 0.047, 0.027), "927459")
-    sage = ("62836C", "739672", "89AA7C", "A2B985")
-    laurel = ("537560", "668C6B", "80A375", "96B17D")
+    sage = ("4A7655", "61895C", "7DA367", "A6B975")
+    laurel = ("406D57", "578567", "74A27A", "96B984")
     crowns = [
         foliage("Central crown", (-0.12, 0.02, 3.90), (0.94, 0.83, 1.14), sage, 12),
         foliage("Outer spray", (0.61, 0.15, 3.68), (0.65, 0.65, 0.85), sage, 16),
@@ -218,7 +218,20 @@ def tree_parts():
         foliage("Near spray", (0.09, -0.55, 3.48), (0.71, 0.69, 0.79), laurel, 27),
         foliage("Crown tip", (-0.27, -0.25, 4.44), (0.65, 0.65, 0.66), sage, 31),
     ]
-    return [planter, rim, soil, branches, *crowns]
+    flowers = []
+    blossom_colors = (
+        ("B74749", "D86660", "ED8D77", "F2A38B"),
+        ("C78C45", "E0AD59", "F5CC78", "FBE0A0"),
+        ("B38D6C", "D4B99F", "ECD6BC", "F6E5CA"),
+    )
+    for index in range(7):
+        angle = index * 2 * pi / 7
+        x, y = 0.42 * cos(angle), 0.42 * sin(angle)
+        flowers.append(foliage("Planter leaves", (x, y, 0.50), (0.19, 0.18, 0.14), laurel,
+                               100 + index, subdivisions=1))
+        flowers.append(foliage("Planter blossoms", (x, y, 0.64 + 0.04 * (index % 2)), (0.13, 0.12, 0.085),
+                               blossom_colors[index % len(blossom_colors)], 200 + index, subdivisions=1))
+    return [planter, rim, soil, branches, *flowers, *crowns]
 
 
 def make_material():

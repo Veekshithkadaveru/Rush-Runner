@@ -1,0 +1,89 @@
+package com.example.rushrunner.gameplay
+
+internal class JumpMovement {
+    var isAirborne = false
+        private set
+
+    var landingRemainderNanos = 0L
+        private set
+
+    private var flightNanos = 0L
+    private var stepHeightMeters = 0.0
+    private var verticalSpeedMetersPerSecond = 0.0
+
+    val heightMeters: Float
+        get() {
+            if (!isAirborne) return 0f
+            // Sample the remainder of the current step without advancing the simulation.
+            val secondsSinceStep = (flightNanos % STEP_NANOS) / NANOS_PER_SECOND
+            return heightAfter(secondsSinceStep).coerceAtLeast(0.0).toFloat()
+        }
+
+    val flightProgress: Float
+        get() = flightNanos.toFloat() / FLIGHT_DURATION_NANOS
+
+    fun requestJump(): Boolean {
+        if (isAirborne) return false
+
+        isAirborne = true
+        flightNanos = 0L
+        stepHeightMeters = 0.0
+        verticalSpeedMetersPerSecond = TAKEOFF_SPEED_METERS_PER_SECOND
+        landingRemainderNanos = 0L
+        return true
+    }
+
+    /** Reports contact once and leaves the unused frame time available for the landing pose. */
+    fun advance(elapsedNanos: Long): Boolean {
+        landingRemainderNanos = 0L
+        if (!isAirborne || elapsedNanos <= 0L) return false
+
+        val frameNanos = elapsedNanos.coerceAtMost(MAX_ADVANCE_NANOS)
+        val nanosUntilContact = FLIGHT_DURATION_NANOS - flightNanos
+        if (frameNanos >= nanosUntilContact) {
+            flightNanos = FLIGHT_DURATION_NANOS
+            stepHeightMeters = 0.0
+            verticalSpeedMetersPerSecond = 0.0
+            isAirborne = false
+            landingRemainderNanos = frameNanos - nanosUntilContact
+            return true
+        }
+
+        val previousStep = flightNanos / STEP_NANOS
+        flightNanos += frameNanos
+        val steps = (flightNanos / STEP_NANOS - previousStep).toInt()
+        repeat(steps) {
+            stepHeightMeters = heightAfter(STEP_SECONDS)
+            verticalSpeedMetersPerSecond -= GRAVITY_METERS_PER_SECOND_SQUARED * STEP_SECONDS
+        }
+        return false
+    }
+
+    fun reset() {
+        isAirborne = false
+        landingRemainderNanos = 0L
+        flightNanos = 0L
+        stepHeightMeters = 0.0
+        verticalSpeedMetersPerSecond = 0.0
+    }
+
+    private fun heightAfter(seconds: Double): Double =
+        stepHeightMeters + verticalSpeedMetersPerSecond * seconds -
+            0.5 * GRAVITY_METERS_PER_SECOND_SQUARED * seconds * seconds
+
+    private companion object {
+        const val NANOS_PER_SECOND = 1_000_000_000.0
+        const val STEP_NANOS = 5_000_000L
+        const val STEP_SECONDS = STEP_NANOS / NANOS_PER_SECOND
+        const val MAX_ADVANCE_NANOS = 50_000_000L
+
+        const val APEX_HEIGHT_METERS = 1.05
+        const val FLIGHT_DURATION_NANOS = 600_000_000L
+        const val APEX_TIME_SECONDS = FLIGHT_DURATION_NANOS / (2 * NANOS_PER_SECOND)
+
+        // At the apex the height is half of gravity times the ascent time squared.
+        const val GRAVITY_METERS_PER_SECOND_SQUARED =
+            2 * APEX_HEIGHT_METERS / (APEX_TIME_SECONDS * APEX_TIME_SECONDS)
+        const val TAKEOFF_SPEED_METERS_PER_SECOND = GRAVITY_METERS_PER_SECOND_SQUARED * APEX_TIME_SECONDS
+    }
+}

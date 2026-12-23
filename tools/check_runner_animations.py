@@ -13,7 +13,7 @@ from check_victory import check_victory
 
 FPS = 30
 LOOP_CLIPS = ('Idle', 'Run')
-EXPECTED_CLIPS = ('Idle', 'Run', 'HeadphoneAdjust', 'LookAround', 'Stretch', 'Backflip', 'Victory')
+EXPECTED_CLIPS = ('Idle', 'Run', 'HeadphoneAdjust', 'LookAround', 'Stretch', 'Backflip', 'Victory', 'Jump', 'Land')
 CHANNEL_SIZE = {'translation': 3, 'rotation': 4, 'scale': 3}
 
 
@@ -274,10 +274,10 @@ def check_motion(asset, clip, frames, dense):
           f'pitch {min(pitch):.1f}–{max(pitch):.1f}° | twist {max(twist):.1f}° | contact and flight on both sides')
 
 
-def compare_preserved(previous, candidate, *, replacing=None):
+def compare_preserved(previous, candidate, *, replacing=()):
     """Compare independent GLB samples, including all original key times."""
     for name, clip in previous.clips.items():
-        if name == replacing:
+        if name in replacing:
             continue
         exported = candidate.clips.get(name)
         require(exported is not None, f'Previously exported clip {name} is missing')
@@ -418,6 +418,40 @@ def check_stretch(asset, clip, frames, dense, idle_start):
           f'cup gap {min_cup_gap["L"] * 1000:.1f}/{min_cup_gap["R"] * 1000:.1f} mm | slide {slide * 1000:.2f} mm')
 
 
+def check_jump_land(asset, clip, frame_count):
+    poses = [asset.pose(clip, min(clip.duration, i / (4 * FPS))) for i in range(4 * frame_count + 1)]
+    soles = asset.sole_heights(poses)
+    hips = [position(pose['pelvis'])[1] for pose in poses]
+    contact = [right for _, right in soles]
+    require(min(y for feet in soles for y in feet) >= -.008, f'{clip.name}: shoe sinks below the floor')
+    require(abs(contact[0]) <= .012 and abs(contact[-1]) <= .012,
+            f'{clip.name}: the right shoe misses contact at a boundary')
+
+    run = asset.clips.get('Run')
+    run_contact = asset.pose(run, 11 / FPS) if run else None
+    if clip.name == 'Jump':
+        rise = max(hips) - hips[0]
+        require(rise <= .04 and max(hips) - min(hips) <= .07, 'Jump: the pose adds flight height')
+        require(soles[len(soles) // 2][0] >= .22, 'Jump: the left knee does not tuck at the apex')
+        boundaries = [('Run to Jump', run_contact, poses[0])]
+        print(f'  Pelvis rise {1000 * rise:.1f} mm | left tuck {1000 * max(left for left, _ in soles):.1f} mm')
+    else:
+        compression = hips[0] - min(hips)
+        require(compression >= .045, 'Land: missing hip compression on impact')
+        require(max(contact) <= .012, 'Land: the right shoe loses contact during recovery')
+        jump = asset.clips.get('Jump')
+        jump_contact = asset.pose(jump, jump.duration) if jump else None
+        boundaries = [('Jump to Land', jump_contact, poses[0]), ('Land to Run', poses[-1], run_contact)]
+        print(f'  Pelvis compression {1000 * compression:.1f} mm | right sole {1000 * min(contact):.1f}'
+              f' to {1000 * max(contact):.1f} mm at 120 Hz')
+
+    for label, before, after in boundaries:
+        if before is not None and after is not None:
+            for joint in PARENTS:
+                require(math.dist(position(before[joint]), position(after[joint])) <= .001
+                        and rotation_delta(before[joint], after[joint]) <= .1, f'{label}: {joint} pose changes')
+
+
 def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
     check_rig(path, static, allow_animations=True)
     asset = RunnerAsset(path)
@@ -429,6 +463,8 @@ def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
         'Stretch': (2.80, 4.50),
         'Backflip': (1.20, 2.00),
         'Victory': (1.60, 2.60),
+        'Jump': (.60, .60),
+        'Land': (.20, .20),
     }
     for clip in asset.clips.values():
         frame_count = round(clip.duration * FPS)
@@ -464,6 +500,8 @@ def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
         elif clip.name == 'Victory' and idle_start is not None:
             check_idle_boundaries(asset, clip, samples[::2], idle_start)
             check_victory(asset, clip, samples)
+        elif clip.name in ('Jump', 'Land'):
+            check_jump_land(asset, clip, frame_count)
     return asset
 
 

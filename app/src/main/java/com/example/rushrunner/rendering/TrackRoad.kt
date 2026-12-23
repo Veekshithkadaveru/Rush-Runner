@@ -38,9 +38,13 @@ internal class TrackRoad(
             renderables = IntArray(instances.size) { index ->
                 val instance = checkNotNull(instances[index]) { "Missing road section $index" }
                 roots[index] = instance.root
-                checkNotNull(instance.entities.singleOrNull(renderableManager::hasComponent)) {
+                val entity = checkNotNull(instance.entities.singleOrNull(renderableManager::hasComponent)) {
                     "Expected one renderable for road section $index"
                 }
+                val renderable = renderableManager.getInstance(entity)
+                renderableManager.setCastShadows(renderable, false)
+                renderableManager.setReceiveShadows(renderable, true)
+                entity
             }
             check(renderables.toSet().size == EndlessTrack.SECTION_COUNT) {
                 "Road sections must have distinct renderables"

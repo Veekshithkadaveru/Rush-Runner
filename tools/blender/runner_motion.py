@@ -186,11 +186,12 @@ REVIEW_BEATS = {
     'Run': (0, 2, 4, 5, 7, 8, 9, 12, 16),
 }
 
-# Import standalone clip modules after idle() is defined to avoid circular imports.
+# Import standalone clip modules after the base pose functions are defined.
 from clip_backflip import (CLIP_FRAMES as BACKFLIP_FRAMES, CLIP_NAME as BACKFLIP_NAME,
                            REVIEW_FRAMES as BACKFLIP_REVIEW, backflip)
 from clip_headphone_adjust import (CLIP_FRAMES as HEADPHONE_ADJUST_FRAMES, CLIP_NAME as HEADPHONE_ADJUST_NAME,
                                    REVIEW_FRAMES as HEADPHONE_ADJUST_REVIEW, headphone_adjust)
+from clip_jump_land import JUMP_FRAMES, JUMP_REVIEW, LAND_FRAMES, LAND_REVIEW, jump, land
 from clip_look_around import (CLIP_FRAMES as LOOK_AROUND_FRAMES, CLIP_NAME as LOOK_AROUND_NAME,
                               REVIEW_FRAMES as LOOK_AROUND_REVIEW, look_around)
 from clip_stretch import (CLIP_FRAMES as STRETCH_FRAMES, CLIP_NAME as STRETCH_NAME,
@@ -204,6 +205,8 @@ CLIPS.update({
     STRETCH_NAME: (STRETCH_FRAMES, stretch),
     BACKFLIP_NAME: (BACKFLIP_FRAMES, backflip),
     VICTORY_NAME: (VICTORY_FRAMES, victory),
+    'Jump': (JUMP_FRAMES, jump),
+    'Land': (LAND_FRAMES, land),
 })
 REVIEW_BEATS.update({
     HEADPHONE_ADJUST_NAME: HEADPHONE_ADJUST_REVIEW,
@@ -211,4 +214,6 @@ REVIEW_BEATS.update({
     STRETCH_NAME: STRETCH_REVIEW,
     BACKFLIP_NAME: BACKFLIP_REVIEW,
     VICTORY_NAME: VICTORY_REVIEW,
+    'Jump': JUMP_REVIEW,
+    'Land': LAND_REVIEW,
 })

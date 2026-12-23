@@ -14,7 +14,7 @@ class SwipeDetectorTest {
 
             detector.onDown(1L, 0f, 0f)
             assertNull(detector.onMove(1L, 39.9f * density, 0f))
-            assertEquals(LaneDirection.RIGHT, detector.onMove(1L, 40f * density, 0f))
+            assertEquals(SwipeDirection.RIGHT, detector.onMove(1L, 40f * density, 0f))
             assertNull(detector.onUp(1L, 40f * density, 0f))
         }
 
@@ -23,14 +23,14 @@ class SwipeDetectorTest {
         assertEquals(120f, detector.thresholdPx, 0f)
         detector.onDown(1L, 0f, 0f)
         assertNull(detector.onMove(1L, 80f, 0f))
-        assertEquals(LaneDirection.RIGHT, detector.onMove(1L, 120f, 0f))
+        assertEquals(SwipeDirection.RIGHT, detector.onMove(1L, 120f, 0f))
         assertNull(detector.onUp(1L, 120f, 0f))
 
         detector.onDown(2L, 0f, 0f)
         assertNull(detector.onMove(2L, 60f, 0f))
         detector.density = 1.5f
         assertEquals(60f, detector.thresholdPx, 0f)
-        assertEquals(LaneDirection.RIGHT, detector.onMove(2L, 60f, 0f))
+        assertEquals(SwipeDirection.RIGHT, detector.onMove(2L, 60f, 0f))
         assertNull(detector.onUp(2L, 60f, 0f))
     }
 
@@ -39,18 +39,33 @@ class SwipeDetectorTest {
         val detector = SwipeDetector(density = 2f)
 
         detector.onDown(1L, 100f, 200f)
-        assertEquals(LaneDirection.LEFT, detector.onMove(1L, 20f, 200f))
+        assertEquals(SwipeDirection.LEFT, detector.onMove(1L, 20f, 200f))
         assertNull(detector.onUp(1L, 20f, 200f))
 
         detector.onDown(2L, 100f, 200f)
-        assertEquals(LaneDirection.RIGHT, detector.onMove(2L, 180f, 200f))
+        assertEquals(SwipeDirection.RIGHT, detector.onMove(2L, 180f, 200f))
         assertNull(detector.onUp(2L, 180f, 200f))
 
         detector.onDown(3L, 100f, 200f)
-        assertEquals(LaneDirection.LEFT, detector.onUp(3L, 20f, 200f))
+        assertEquals(SwipeDirection.LEFT, detector.onUp(3L, 20f, 200f))
 
         detector.onDown(4L, 100f, 200f)
-        assertEquals(LaneDirection.RIGHT, detector.onUp(4L, 180f, 200f))
+        assertEquals(SwipeDirection.RIGHT, detector.onUp(4L, 180f, 200f))
+    }
+
+    @Test
+    fun detectsUpAtTheScaledThresholdOnMoveAndOnRelease() {
+        for (density in listOf(1f, 2f, 3f)) {
+            val detector = SwipeDetector(density = density)
+
+            detector.onDown(1L, 0f, 0f)
+            assertNull(detector.onMove(1L, 0f, -39.9f * density))
+            assertEquals(SwipeDirection.UP, detector.onMove(1L, 32f * density, -40f * density))
+            assertNull(detector.onUp(1L, 32f * density, -40f * density))
+
+            detector.onDown(1L, 0f, 0f)
+            assertEquals(SwipeDirection.UP, detector.onUp(1L, -32f * density, -40f * density))
+        }
     }
 
     @Test
@@ -58,13 +73,13 @@ class SwipeDetectorTest {
         val detector = SwipeDetector(density = 1f)
 
         detector.onDown(1L, 100f, 0f)
-        assertEquals(LaneDirection.RIGHT, detector.onMove(1L, 140f, 0f))
+        assertEquals(SwipeDirection.RIGHT, detector.onMove(1L, 140f, 0f))
         assertNull(detector.onMove(1L, 300f, 0f))
         assertNull(detector.onMove(1L, -100f, 0f))
         assertNull(detector.onUp(1L, -200f, 0f))
 
         detector.onDown(2L, 100f, 0f)
-        assertEquals(LaneDirection.LEFT, detector.onMove(2L, 60f, 0f))
+        assertEquals(SwipeDirection.LEFT, detector.onMove(2L, 60f, 0f))
         assertNull(detector.onMove(2L, -100f, 0f))
         assertNull(detector.onMove(2L, 300f, 0f))
         assertNull(detector.onUp(2L, 300f, 0f))
@@ -75,26 +90,43 @@ class SwipeDetectorTest {
         val detector = SwipeDetector(density = 2f)
 
         detector.onDown(1L, 0f, 0f)
-        assertEquals(LaneDirection.RIGHT, detector.onMove(1L, 80f, 0f))
+        assertEquals(SwipeDirection.RIGHT, detector.onMove(1L, 80f, 0f))
         assertNull(detector.onUp(1L, 90f, 0f))
 
         detector.onDown(1L, 90f, 0f)
-        assertEquals(LaneDirection.LEFT, detector.onMove(1L, 10f, 0f))
+        assertEquals(SwipeDirection.LEFT, detector.onMove(1L, 10f, 0f))
         assertNull(detector.onUp(1L, 0f, 0f))
     }
 
     @Test
-    fun rejectsVerticalDiagonalAndCurvedSidewaysGestures() {
+    fun emitsUpOnceAndRecognizesFollowingLaneAndUpSwipes() {
         val detector = SwipeDetector(density = 1f)
 
-        // Pure vertical (down and up)
+        detector.onDown(1L, 0f, 0f)
+        assertEquals(SwipeDirection.UP, detector.onMove(1L, 0f, -40f))
+        assertNull(detector.onMove(1L, 0f, -200f))
+        assertNull(detector.onMove(1L, 150f, -40f))
+        assertNull(detector.onUp(1L, 200f, -40f))
+
+        detector.onDown(1L, 0f, 0f)
+        assertEquals(SwipeDirection.RIGHT, detector.onUp(1L, 40f, 0f))
+
+        detector.onDown(1L, 0f, 0f)
+        assertEquals(SwipeDirection.UP, detector.onUp(1L, 0f, -40f))
+    }
+
+    @Test
+    fun rejectsDownwardDiagonalAndCurvedSidewaysGestures() {
+        val detector = SwipeDetector(density = 1f)
+
         detector.onDown(1L, 0f, 0f)
         assertNull(detector.onMove(1L, 0f, 80f))
         assertNull(detector.onUp(1L, 0f, 120f))
 
+        // Upward displacement reaches the threshold, but the axis is still ambiguous.
         detector.onDown(2L, 0f, 0f)
-        assertNull(detector.onMove(2L, 0f, -80f))
-        assertNull(detector.onUp(2L, 0f, -120f))
+        assertNull(detector.onMove(2L, 33f, -40f))
+        assertNull(detector.onUp(2L, 150f, -40f))
 
         // Exact 45-degree diagonal drags
         for ((dx, dy) in listOf(40f to 40f, -40f to 40f, 60f to -60f, -60f to -60f)) {
@@ -116,17 +148,17 @@ class SwipeDetectorTest {
 
         // Exactly at axis ratio boundary: 40 >= 32 * 1.25
         detector.onDown(1L, 0f, 0f)
-        assertEquals(LaneDirection.RIGHT, detector.onMove(1L, 40f, 32f))
+        assertEquals(SwipeDirection.RIGHT, detector.onMove(1L, 40f, 32f))
         assertNull(detector.onUp(1L, 40f, 32f))
 
         detector.onDown(2L, 0f, 0f)
-        assertEquals(LaneDirection.LEFT, detector.onMove(2L, -40f, -32f))
+        assertEquals(SwipeDirection.LEFT, detector.onMove(2L, -40f, -32f))
         assertNull(detector.onUp(2L, -40f, -32f))
 
         // Slightly steeper than 1.25: undecided at 40, resolves once horizontal dominates
         detector.onDown(3L, 0f, 0f)
         assertNull(detector.onMove(3L, 40f, 33f))
-        assertEquals(LaneDirection.RIGHT, detector.onMove(3L, 42f, 33f))
+        assertEquals(SwipeDirection.RIGHT, detector.onMove(3L, 42f, 33f))
         assertNull(detector.onUp(3L, 42f, 33f))
     }
 
@@ -147,7 +179,7 @@ class SwipeDetectorTest {
     @Test
     fun slowDragCrossingThresholdEmitsStrictlyOnce() {
         val detector = SwipeDetector(density = 2f)
-        val emitted = mutableListOf<LaneDirection>()
+        val emitted = mutableListOf<SwipeDirection>()
 
         detector.onDown(1L, 0f, 0f)
         for (step in 1..200) {
@@ -155,7 +187,7 @@ class SwipeDetectorTest {
         }
         detector.onUp(1L, 200f, 0f)?.let(emitted::add)
 
-        assertEquals(listOf(LaneDirection.RIGHT), emitted)
+        assertEquals(listOf(SwipeDirection.RIGHT), emitted)
     }
 
     @Test
@@ -171,14 +203,14 @@ class SwipeDetectorTest {
 
         // Next valid gesture works
         detector.onDown(2L, 0f, 0f)
-        assertEquals(LaneDirection.LEFT, detector.onMove(2L, -40f, 0f))
+        assertEquals(SwipeDirection.LEFT, detector.onMove(2L, -40f, 0f))
         detector.onCancel(2L)
         assertNull(detector.onMove(2L, -100f, 0f))
         assertNull(detector.onUp(2L, -100f, 0f))
 
         // Next valid gesture after canceling an already-fired gesture also works
         detector.onDown(3L, 0f, 0f)
-        assertEquals(LaneDirection.RIGHT, detector.onUp(3L, 45f, 0f))
+        assertEquals(SwipeDirection.RIGHT, detector.onUp(3L, 45f, 0f))
     }
 
     @Test
@@ -188,10 +220,11 @@ class SwipeDetectorTest {
         detector.onDown(1L, 0f, 0f)
         detector.onDown(2L, 0f, 0f)
         assertNull(detector.onMove(2L, 200f, 0f))
+        assertNull(detector.onMove(2L, 0f, -200f))
         detector.onCancel(2L)
         assertNull(detector.onUp(2L, 200f, 0f))
 
-        assertEquals(LaneDirection.LEFT, detector.onMove(1L, -40f, 0f))
+        assertEquals(SwipeDirection.LEFT, detector.onMove(1L, -40f, 0f))
         assertNull(detector.onUp(1L, -60f, 0f))
 
         // Stale events from the extra pointer after primary lifted remain ignored
@@ -210,8 +243,27 @@ class SwipeDetectorTest {
         assertNull(detector.onUp(1L, 100f, 0f))
 
         detector.onDown(1L, 0f, 0f)
-        assertEquals(LaneDirection.RIGHT, detector.onMove(1L, 40f, 0f))
+        assertEquals(SwipeDirection.RIGHT, detector.onMove(1L, 40f, 0f))
         assertNull(detector.onUp(1L, 40f, 0f))
+    }
+
+    @Test
+    fun cancelAndResetDiscardPendingUpSwipes() {
+        val detector = SwipeDetector(density = 1f)
+
+        detector.onDown(1L, 0f, 0f)
+        assertNull(detector.onMove(1L, 0f, -20f))
+        detector.onCancel(1L)
+        assertNull(detector.onMove(1L, 0f, -100f))
+        assertNull(detector.onUp(1L, 0f, -100f))
+
+        detector.onDown(1L, 0f, 0f)
+        assertNull(detector.onMove(1L, 0f, -20f))
+        detector.reset()
+        assertNull(detector.onUp(1L, 0f, -100f))
+
+        detector.onDown(1L, 0f, 0f)
+        assertEquals(SwipeDirection.UP, detector.onUp(1L, 0f, -40f))
     }
 
     @Test
@@ -221,7 +273,7 @@ class SwipeDetectorTest {
         detector.onDown(-1L, 100f, 0f)
         detector.onDown(0L, 0f, 0f)
         assertNull(detector.onMove(0L, 200f, 0f))
-        assertEquals(LaneDirection.LEFT, detector.onMove(-1L, 60f, 0f))
+        assertEquals(SwipeDirection.LEFT, detector.onMove(-1L, 60f, 0f))
         assertNull(detector.onUp(-1L, 60f, 0f))
     }
 
@@ -261,7 +313,7 @@ class SwipeDetectorTest {
 
         // Valid gesture still starts normally afterward
         detector.onDown(3L, 0f, 0f)
-        assertEquals(LaneDirection.RIGHT, detector.onMove(3L, 40f, 0f))
+        assertEquals(SwipeDirection.RIGHT, detector.onMove(3L, 40f, 0f))
         assertNull(detector.onUp(3L, 40f, 0f))
 
         // Non-finite move locks active gesture
@@ -280,7 +332,7 @@ class SwipeDetectorTest {
         assertNull(detector.onUp(6L, Float.NEGATIVE_INFINITY, 0f))
 
         detector.onDown(7L, 0f, 0f)
-        assertEquals(LaneDirection.LEFT, detector.onUp(7L, -40f, 0f))
+        assertEquals(SwipeDirection.LEFT, detector.onUp(7L, -40f, 0f))
     }
 
     private fun assertThrowsIllegalArgument(block: () -> Unit) {

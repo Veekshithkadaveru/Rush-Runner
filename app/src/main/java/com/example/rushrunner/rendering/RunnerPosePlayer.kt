@@ -13,8 +13,12 @@ internal class RunnerPosePlayer(
     private val animator: Animator,
     private val transforms: TransformManager,
     private val pelvis: Int,
+    defaultClip: RunnerClip = RunnerClip.IDLE,
 ) {
-    val playback = RunnerPlayback(animator.animationCount, animator::getAnimationName, animator::getAnimationDuration)
+    val playback = RunnerPlayback(
+        animator.animationCount, animator::getAnimationName, animator::getAnimationDuration,
+        defaultClip = defaultClip,
+    )
     private val pelvisBlend = PelvisBlend()
     private val pelvisMatrix = FloatArray(16)
     private var mixingPelvis = false

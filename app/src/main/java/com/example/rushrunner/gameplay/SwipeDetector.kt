@@ -2,6 +2,12 @@ package com.example.rushrunner.gameplay
 
 import kotlin.math.abs
 
+internal enum class SwipeDirection {
+    LEFT,
+    RIGHT,
+    UP,
+}
+
 internal class SwipeDetector(
     density: Float,
     private val thresholdDp: Float = DEFAULT_THRESHOLD_DP,
@@ -35,12 +41,12 @@ internal class SwipeDetector(
         locked = false
     }
 
-    fun onMove(pointerId: Long, xPx: Float, yPx: Float): LaneDirection? {
+    fun onMove(pointerId: Long, xPx: Float, yPx: Float): SwipeDirection? {
         if (!hasActivePointer || pointerId != activePointerId || locked) return null
         return evaluate(xPx, yPx)
     }
 
-    fun onUp(pointerId: Long, xPx: Float, yPx: Float): LaneDirection? {
+    fun onUp(pointerId: Long, xPx: Float, yPx: Float): SwipeDirection? {
         if (!hasActivePointer || pointerId != activePointerId) return null
         val direction = if (locked) null else evaluate(xPx, yPx)
         reset()
@@ -61,7 +67,7 @@ internal class SwipeDetector(
         locked = false
     }
 
-    private fun evaluate(xPx: Float, yPx: Float): LaneDirection? {
+    private fun evaluate(xPx: Float, yPx: Float): SwipeDirection? {
         val dx = xPx - startX
         val dy = yPx - startY
         if (!dx.isFinite() || !dy.isFinite()) {
@@ -74,12 +80,13 @@ internal class SwipeDetector(
         val threshold = thresholdPx
 
         if (absDy >= threshold && absDy >= absDx) {
+            // Preserve the vertical lock for downward swipes and ambiguous diagonals.
             locked = true
-            return null
+            return if (dy < 0f && absDy > absDx && absDy >= absDx * axisRatio) SwipeDirection.UP else null
         }
         if (absDx >= threshold && absDx >= absDy * axisRatio) {
             locked = true
-            return if (dx < 0f) LaneDirection.LEFT else LaneDirection.RIGHT
+            return if (dx < 0f) SwipeDirection.LEFT else SwipeDirection.RIGHT
         }
         return null
     }

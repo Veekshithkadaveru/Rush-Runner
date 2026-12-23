@@ -1,7 +1,8 @@
-"""Author one runner Action and validate the complete GLB before publishing it.
+"""Author runner Actions and validate the complete GLB before publishing it.
 
     blender --background --python-exit-code 1 --python tools/blender/animate_runner.py -- Idle
     blender --background --python-exit-code 1 --python tools/blender/animate_runner.py -- Run
+    blender --background --python-exit-code 1 --python tools/blender/animate_runner.py -- Jump Land
 """
 
 import argparse
@@ -242,14 +243,15 @@ def publish(blend, glb, original_blend, source_stats):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('clip', choices=CLIPS)
+    parser.add_argument('clips', nargs='+', choices=CLIPS)
     parser.add_argument('--renders', type=Path, help='Render Workbench contact sheets to this directory')
     args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
     require(bpy.app.background, 'Run in a new Blender process with --background')
+    require(len(set(args.clips)) == len(args.clips), 'List each clip once')
 
     stats = tuple(map(asset_version, (RIGGED, MODEL)))
     old_asset = RunnerAsset(MODEL)
-    prior = {name: clip for name, clip in old_asset.clips.items() if name != args.clip}
+    prior = {name: clip for name, clip in old_asset.clips.items() if name not in args.clips}
     prior_joints = {}
     if prior:
         imported_rig, _ = import_glb(MODEL)
@@ -262,16 +264,16 @@ def main():
     scene.render.fps, scene.render.fps_base = FPS, 1
     rig, runner = bpy.data.objects['RunnerRig'], bpy.data.objects['Runner']
     tracks = rig.animation_data.nla_tracks if rig.animation_data else ()
-    if args.clip != 'Idle':
-        require('Idle' in prior and 'Idle' in tracks, f'Author and verify Idle before {args.clip}')
+    if any(name != 'Idle' for name in args.clips):
+        require('Idle' in old_asset.clips and 'Idle' in tracks, 'Author and verify Idle before the other clips')
     if not tracks:
-        scene.frame_start, scene.frame_end = 0, CLIPS[args.clip][0]
-    end = author(rig, runner, args.clip)
+        scene.frame_start, scene.frame_end = 0, CLIPS[args.clips[0]][0]
+    for name in args.clips:
+        author(rig, runner, name)
     scene.frame_set(scene.frame_start)
     expected_names = {track.name for track in rig.animation_data.nla_tracks if track.strips}
     require(prior.keys() <= expected_names, 'The Blender source is missing a previously exported clip')
-    beats = REVIEW_BEATS[args.clip]
-    expected, mesh_samples = sample(rig, args.clip, end / FPS, runner, beats)
+    authored = {name: sample(rig, name, CLIPS[name][0] / FPS, runner, REVIEW_BEATS[name]) for name in args.clips}
     rest = [runner.matrix_world @ vertex.co for vertex in runner.data.vertices]
 
     # Keep staged files on the project volume and outside Gradle's asset inputs.
@@ -287,17 +289,19 @@ def main():
         export(rig, runner, glb)
         candidate = check(glb, expected_names)
         require(candidate.clips.keys() == expected_names, 'The GLB clip names differ from the NLA track names')
-        compare_preserved(old_asset, candidate, replacing=args.clip)
+        compare_preserved(old_asset, candidate, replacing=args.clips)
         if args.renders:
             from review_runner_motion import render_review
-            with play_track(rig, args.clip):
-                render_review(scene, args.clip, beats, args.renders)
+            for name in args.clips:
+                with play_track(rig, name):
+                    render_review(scene, name, REVIEW_BEATS[name], args.renders)
 
         imported_rig, imported_runner = import_glb(glb)
-        observed, imported_meshes = sample(imported_rig, args.clip, candidate.clips[args.clip].duration,
-                                           imported_runner, beats)
-        compare_joints(expected, observed, args.clip)
-        compare_meshes(rest, mesh_samples, imported_runner, imported_meshes)
+        for name, (expected, mesh_samples) in authored.items():
+            observed, imported_meshes = sample(imported_rig, name, candidate.clips[name].duration,
+                                               imported_runner, REVIEW_BEATS[name])
+            compare_joints(expected, observed, name)
+            compare_meshes(rest, mesh_samples, imported_runner, imported_meshes)
         for name in prior:
             after, _ = sample(imported_rig, name, candidate.clips[name].duration)
             compare_joints(prior_joints[name], after, f'Preserved {name}')
