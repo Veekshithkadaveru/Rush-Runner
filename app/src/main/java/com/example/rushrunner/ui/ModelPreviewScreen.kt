@@ -194,12 +194,12 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                                     }
                                     MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                                         val index = event.actionIndex
-                                        swipeDetector.onUp(
-                                            event.getPointerId(index).toLong(),
-                                            event.getX(index),
-                                            event.getY(index),
-                                        )?.let { direction ->
-                                            surfaceRef.view?.dispatchSwipe(direction)
+                                        val pointerId = event.getPointerId(index).toLong()
+                                        if ((event.flags and MotionEvent.FLAG_CANCELED) != 0) {
+                                            swipeDetector.onCancel(pointerId)
+                                        } else {
+                                            swipeDetector.onUp(pointerId, event.getX(index), event.getY(index))
+                                                ?.let { direction -> surfaceRef.view?.dispatchSwipe(direction) }
                                         }
                                         true
                                     }
@@ -325,6 +325,7 @@ private class PreviewSurfaceView(
             SwipeDirection.LEFT -> renderer.requestLaneMove(LaneDirection.LEFT)
             SwipeDirection.RIGHT -> renderer.requestLaneMove(LaneDirection.RIGHT)
             SwipeDirection.UP -> renderer.requestJump()
+            SwipeDirection.DOWN -> renderer.requestSlide()
         }
     }
 

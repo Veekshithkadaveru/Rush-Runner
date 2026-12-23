@@ -6,9 +6,9 @@ import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.MainThread
 import com.example.rushrunner.gameplay.EndlessTrack
-import com.example.rushrunner.gameplay.JumpMovement
 import com.example.rushrunner.gameplay.LaneDirection
 import com.example.rushrunner.gameplay.LaneMovement
+import com.example.rushrunner.gameplay.RunnerMovement
 import com.google.android.filament.Box
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
@@ -73,7 +73,7 @@ internal class ModelPreviewRenderer(
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
     private val track = EndlessTrack()
     private val laneMovement = LaneMovement()
-    private val jumpMovement = JumpMovement()
+    private val runnerMovement = RunnerMovement()
     private val trackFog = View.FogOptions().apply {
         distance = 33f
         // All pooled scenery fits inside this distance. The sky has its own haze.
@@ -94,7 +94,6 @@ internal class ModelPreviewRenderer(
     private var trackCity: TrackCity? = null
     private var trackAnimation: RunnerPosePlayer? = null
     private var running = false
-    private var jumpRequested = false
     private var selectedClipRequest = -1
     private var reportedActiveClip = initialRunnerClip
     private var appliedYaw = Float.NaN
@@ -208,7 +207,7 @@ internal class ModelPreviewRenderer(
         city.show()
         setTrackEnvironment(true)
         laneMovement.reset()
-        jumpMovement.reset()
+        runnerMovement.reset()
         cameraX = 0f
         appliedCameraX = Float.NaN
         positionRunner(180f)
@@ -223,9 +222,13 @@ internal class ModelPreviewRenderer(
     }
 
     fun requestJump(): Boolean {
-        if (closed || !running || !active || jumpRequested || jumpMovement.isAirborne) return false
-        jumpRequested = true
-        return true
+        if (closed || !running || !active) return false
+        return runnerMovement.requestJump()
+    }
+
+    fun requestSlide(): Boolean {
+        if (closed || !running || !active) return false
+        return runnerMovement.requestSlide()
     }
 
     fun resume() {
@@ -442,9 +445,11 @@ internal class ModelPreviewRenderer(
         }
 
         // Height and lean affect the runner mesh. The shadow follows X on the ground.
-        val bankDeg = if (running) laneMovement.bankFactor * MAX_LANE_BANK_DEGREES else 0f
-        val turnDeg = if (running) -laneMovement.bankFactor * MAX_LANE_TURN_DEGREES else 0f
-        val height = if (running) jumpMovement.heightMeters else 0f
+        // Keep the low pose on the road while sliding and restore lane lean as the runner rises.
+        val bankFactor = if (running) laneMovement.bankFactor * runnerMovement.slideRecoveryProgress else 0f
+        val bankDeg = bankFactor * MAX_LANE_BANK_DEGREES
+        val turnDeg = -bankFactor * MAX_LANE_TURN_DEGREES
+        val height = if (running) runnerMovement.heightMeters else 0f
         if (riggedRunnerRoot != 0 && (appliedBankDeg != bankDeg || appliedTurnDeg != turnDeg || appliedHeight != height)) {
             Matrix.setIdentityM(runnerLeanMatrix, 0)
             runnerLeanMatrix[13] = height
@@ -582,19 +587,10 @@ internal class ModelPreviewRenderer(
             cameraX += ((targetCameraX - cameraX) * alpha).toFloat()
         }
 
-        val playback = trackAnimation?.playback
-        if (jumpRequested) {
-            // Start on this frame so the previous frame's time does not count toward flight.
-            jumpRequested = false
-            jumpMovement.requestJump()
-            playback?.startJump()
-            return
-        }
-
-        val landed = jumpMovement.advance(elapsedNanos)
-        if (landed) playback?.reset(RunnerClip.LAND)
-        val poseStep = if (landed) jumpMovement.landingRemainderNanos else elapsedNanos
-        playback?.advanceTrack(poseStep, jumpMovement.flightProgress)
+        val transition = runnerMovement.advance(elapsedNanos)
+        trackAnimation?.playback?.advanceTrack(
+            runnerMovement.poseStepNanos, runnerMovement.flightProgress, transition,
+        )
     }
 
     private fun updateFps(frameTimeNanos: Long, submitted: Boolean) {
@@ -635,7 +631,7 @@ internal class ModelPreviewRenderer(
     private fun resetFrameClocks() {
         lastFrameNanos = 0L
         track.resetFrameClock()
-        jumpRequested = false
+        runnerMovement.clearPendingInput()
     }
 
     private class LoadedModel(

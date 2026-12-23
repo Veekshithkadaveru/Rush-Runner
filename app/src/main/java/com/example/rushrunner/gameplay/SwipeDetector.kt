@@ -6,6 +6,7 @@ internal enum class SwipeDirection {
     LEFT,
     RIGHT,
     UP,
+    DOWN,
 }
 
 internal class SwipeDetector(
@@ -26,6 +27,7 @@ internal class SwipeDetector(
     private var startX = 0f
     private var startY = 0f
     private var locked = false
+    private var commitDownOnRelease = false
 
     init {
         validatePositiveFinite(thresholdDp, "thresholdDp")
@@ -43,12 +45,22 @@ internal class SwipeDetector(
 
     fun onMove(pointerId: Long, xPx: Float, yPx: Float): SwipeDirection? {
         if (!hasActivePointer || pointerId != activePointerId || locked) return null
-        return evaluate(xPx, yPx)
+        val direction = evaluate(xPx, yPx)
+        if (direction == SwipeDirection.DOWN) {
+            // Defer the slide until release so a canceled downward gesture has no effect.
+            commitDownOnRelease = true
+            return null
+        }
+        return direction
     }
 
     fun onUp(pointerId: Long, xPx: Float, yPx: Float): SwipeDirection? {
         if (!hasActivePointer || pointerId != activePointerId) return null
-        val direction = if (locked) null else evaluate(xPx, yPx)
+        val direction = when {
+            !locked -> evaluate(xPx, yPx)
+            commitDownOnRelease && (xPx - startX).isFinite() && (yPx - startY).isFinite() -> SwipeDirection.DOWN
+            else -> null
+        }
         reset()
         return direction
     }
@@ -65,6 +77,7 @@ internal class SwipeDetector(
         startX = 0f
         startY = 0f
         locked = false
+        commitDownOnRelease = false
     }
 
     private fun evaluate(xPx: Float, yPx: Float): SwipeDirection? {
@@ -80,9 +93,10 @@ internal class SwipeDetector(
         val threshold = thresholdPx
 
         if (absDy >= threshold && absDy >= absDx) {
-            // Preserve the vertical lock for downward swipes and ambiguous diagonals.
+            // Lock ambiguous vertical drags so they cannot turn into a lane change later.
             locked = true
-            return if (dy < 0f && absDy > absDx && absDy >= absDx * axisRatio) SwipeDirection.UP else null
+            if (absDy <= absDx || absDy < absDx * axisRatio) return null
+            return if (dy < 0f) SwipeDirection.UP else SwipeDirection.DOWN
         }
         if (absDx >= threshold && absDx >= absDy * axisRatio) {
             locked = true

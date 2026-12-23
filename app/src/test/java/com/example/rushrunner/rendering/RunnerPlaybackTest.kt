@@ -1,5 +1,7 @@
 package com.example.rushrunner.rendering
 
+import com.example.rushrunner.gameplay.RunnerMovement
+import com.example.rushrunner.gameplay.RunnerMovement.Transition
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,7 +12,10 @@ import org.junit.Test
 class RunnerPlaybackTest {
     @Test
     fun resolvesAllClipsByExactNameRegardlessOfOrder() {
-        val names = listOf("Idle", "run", "Backflip", "HeadphoneAdjust", "Victory", "Run", "Land", "LookAround", "Stretch", "Jump")
+        val names = listOf(
+            "Idle", "run", "Backflip", "HeadphoneAdjust", "Victory", "Run", "Land", "LookAround", "Stretch", "Jump",
+            "Slide",
+        )
         val playback = RunnerPlayback(names.size, names::get, { 2f })
         val indexByClip = listOf(
             RunnerClip.IDLE to 0,
@@ -22,6 +27,7 @@ class RunnerPlaybackTest {
             RunnerClip.VICTORY to 4,
             RunnerClip.JUMP to 9,
             RunnerClip.LAND to 6,
+            RunnerClip.SLIDE to 10,
         )
         for ((clip, index) in indexByClip) {
             playback.reset(clip)
@@ -237,7 +243,7 @@ class RunnerPlaybackTest {
     @Test
     fun trackJumpFollowsFlightProgressAndWaitsForTouchdown() {
         val playback = samplePlayback(defaultClip = RunnerClip.RUN)
-        playback.startJump()
+        playback.advanceTrack(0L, 0f, Transition.JUMP)
         assertEquals(RunnerClip.JUMP, playback.activeClip)
         assertEquals(0f, playback.weightAt(1), 0f)
 
@@ -261,7 +267,7 @@ class RunnerPlaybackTest {
     @Test
     fun trackLandingReturnsToMatchingRunPoseAndCarriesRemainder() {
         val playback = samplePlayback(defaultClip = RunnerClip.RUN)
-        playback.reset(RunnerClip.LAND)
+        playback.advanceTrack(0L, 1f, Transition.LAND)
         repeat(3) { playback.advanceTrack(50_000_000L, 1f) }
         playback.advanceTrack(20_000_000L, 1f)
         assertEquals(RunnerClip.LAND, playback.activeClip)
@@ -273,21 +279,64 @@ class RunnerPlaybackTest {
         assertEquals(366_666_667L + remainder, playback.timeAt(0))
 
         // A takeoff can also interrupt a landing once the runner is grounded.
-        playback.reset(RunnerClip.LAND)
-        playback.advanceTrack(45_000_000L, 1f)
-        playback.startJump()
+        playback.advanceTrack(45_000_000L, 1f, Transition.LAND)
+        playback.advanceTrack(0L, 0f, Transition.JUMP)
         assertEquals(RunnerClip.LAND, playback.clipAt(0))
         assertEquals(RunnerClip.JUMP, playback.activeClip)
     }
 
     @Test
-    fun trackKeepsRunWhenTheJumpOrLandingClipIsMissing() {
+    fun trackSlideSamplesTheLoweredPoseAndReturnsToTheMatchingRunContact() {
+        val movement = RunnerMovement()
+        val playback = samplePlayback(defaultClip = RunnerClip.RUN)
+
+        fun advance(elapsedNanos: Long) {
+            val transition = movement.advance(elapsedNanos)
+            playback.advanceTrack(movement.poseStepNanos, movement.flightProgress, transition)
+        }
+
+        advance(30_000_000L)
+        assertTrue(movement.requestSlide())
+        advance(30_000_000L)
+        assertEquals(RunnerClip.SLIDE, playback.activeClip)
+        assertEquals(1, playback.sampleCount)
+        assertEquals(0L, playback.timeAt(0))
+        assertEquals(1.20f, movement.collisionHeightMeters, 0f)
+
+        repeat(12) { advance(50_000_000L) }
+        assertEquals(RunnerClip.SLIDE, playback.activeClip)
+        assertEquals(600_000_000L, playback.timeAt(0))
+        assertEquals(1.85f, movement.collisionHeightMeters, 0f)
+
+        playback.paused = true
+        playback.advanceTrack(50_000_000L, movement.flightProgress)
+        assertEquals(600_000_000L, playback.timeAt(0))
+        playback.paused = false
+        advance(0L)
+        repeat(3) { advance(50_000_000L) }
+        advance(30_000_000L)
+        assertEquals(RunnerClip.SLIDE, playback.activeClip)
+        assertEquals(780_000_000L, playback.timeAt(0))
+
+        advance(27_000_000L)
+        assertEquals(RunnerClip.RUN, playback.activeClip)
+        assertEquals(1, playback.sampleCount)
+        assertEquals(373_666_667L, playback.timeAt(0))
+    }
+
+    @Test
+    fun trackKeepsRunWhenAGameplayClipIsMissing() {
         val names = listOf("Idle", "Run")
         val playback = RunnerPlayback(names.size, names::get, { 1f }, defaultClip = RunnerClip.RUN)
-        playback.startJump()
+        playback.advanceTrack(0L, 0f, Transition.JUMP)
         assertEquals(RunnerClip.RUN, playback.activeClip)
-        playback.reset(RunnerClip.LAND)
+        playback.advanceTrack(0L, 1f, Transition.LAND)
         assertEquals(RunnerClip.RUN, playback.activeClip)
+        playback.advanceTrack(0L, 1f, Transition.SLIDE_START)
+        playback.advanceTrack(25_000_000L, 1f)
+        playback.advanceTrack(10_000_000L, 1f, Transition.SLIDE_END)
+        assertEquals(RunnerClip.RUN, playback.activeClip)
+        assertEquals(35_000_000L, playback.timeAt(0))
     }
 
     private fun samplePlayback(defaultClip: RunnerClip = RunnerClip.IDLE): RunnerPlayback {
@@ -307,6 +356,6 @@ class RunnerPlaybackTest {
     }
 
     private companion object {
-        val durationSeconds = listOf(4.0f, 0.8f, 2.6f, 3.4f, 3.6f, 1.5f, 2.0f, 0.60f, 0.20f)
+        val durationSeconds = listOf(4.0f, 0.8f, 2.6f, 3.4f, 3.6f, 1.5f, 2.0f, 0.60f, 0.20f, 0.80f)
     }
 }

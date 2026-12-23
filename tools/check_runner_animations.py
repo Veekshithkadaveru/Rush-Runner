@@ -13,7 +13,8 @@ from check_victory import check_victory
 
 FPS = 30
 LOOP_CLIPS = ('Idle', 'Run')
-EXPECTED_CLIPS = ('Idle', 'Run', 'HeadphoneAdjust', 'LookAround', 'Stretch', 'Backflip', 'Victory', 'Jump', 'Land')
+EXPECTED_CLIPS = ('Idle', 'Run', 'HeadphoneAdjust', 'LookAround', 'Stretch', 'Backflip', 'Victory',
+                  'Jump', 'Land', 'Slide')
 CHANNEL_SIZE = {'translation': 3, 'rotation': 4, 'scale': 3}
 
 
@@ -447,9 +448,34 @@ def check_jump_land(asset, clip, frame_count):
 
     for label, before, after in boundaries:
         if before is not None and after is not None:
-            for joint in PARENTS:
-                require(math.dist(position(before[joint]), position(after[joint])) <= .001
-                        and rotation_delta(before[joint], after[joint]) <= .1, f'{label}: {joint} pose changes')
+            check_handoff(label, before, after)
+
+
+def check_handoff(label, before, after):
+    for joint in PARENTS:
+        require(math.dist(position(before[joint]), position(after[joint])) <= .001
+                and rotation_delta(before[joint], after[joint]) <= .1, f'{label}: {joint} pose changes')
+
+
+def check_slide(asset, clip, frame_count):
+    sample_rate = 4 * FPS
+    times = sorted({min(clip.duration, i / sample_rate) for i in range(4 * frame_count + 1)} | clip.key_times)
+    poses = [asset.pose(clip, time) for time in times]
+    bounds = asset.vertical_extents(poses)
+    low_mesh_height = max(top for time, (_, top) in zip(times, bounds) if time <= .60)
+    require(low_mesh_height <= 1.20, f'Slide: the low silhouette reaches {low_mesh_height:.3f} m')
+    require(max(top for _, top in bounds) <= 1.85, 'Slide: recovery exceeds the upright collider')
+    require(min(bottom for bottom, _ in bounds) >= -.008, 'Slide: the mesh sinks below the road')
+
+    right_sole = [right for _, right in asset.sole_heights(poses)]
+    require(max(map(abs, right_sole)) <= .012, 'Slide: the lead heel loses road contact')
+    lead = [position(pose['foot.R'])[2] - position(pose['pelvis'])[2]
+            for time, pose in zip(times, poses) if time <= .40]
+    require(min(lead) >= .38, 'Slide: the lead leg does not extend forward')
+    run = asset.clips['Run']
+    check_handoff('Slide to Run', poses[-1], asset.pose(run, 11 / FPS))
+    print(f'  Low silhouette {low_mesh_height:.3f} m through 0.60 s | '
+          f'right sole {1000 * min(right_sole):.1f} to {1000 * max(right_sole):.1f} mm at 120 Hz')
 
 
 def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
@@ -465,6 +491,7 @@ def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
         'Victory': (1.60, 2.60),
         'Jump': (.60, .60),
         'Land': (.20, .20),
+        'Slide': (.80, .80),
     }
     for clip in asset.clips.values():
         frame_count = round(clip.duration * FPS)
@@ -502,6 +529,8 @@ def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
             check_victory(asset, clip, samples)
         elif clip.name in ('Jump', 'Land'):
             check_jump_land(asset, clip, frame_count)
+        elif clip.name == 'Slide':
+            check_slide(asset, clip, frame_count)
     return asset
 
 

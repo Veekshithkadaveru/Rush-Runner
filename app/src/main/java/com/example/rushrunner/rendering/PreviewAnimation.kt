@@ -1,5 +1,6 @@
 package com.example.rushrunner.rendering
 
+import com.example.rushrunner.gameplay.RunnerMovement.Transition
 import kotlin.math.roundToLong
 import kotlin.random.Random
 
@@ -17,6 +18,7 @@ internal enum class RunnerClip(
     VICTORY("Victory", looping = false, secondaryIdle = true),
     JUMP("Jump", looping = false),
     LAND("Land", looping = false),
+    SLIDE("Slide", looping = false),
 }
 
 internal enum class PreviewSpeed(val multiplier: Double) {
@@ -97,10 +99,6 @@ internal class RunnerPlayback(
         startClip(resolve(clip))
     }
 
-    fun startJump() {
-        if (isAvailable(RunnerClip.JUMP)) startClip(RunnerClip.JUMP, blendNanos = TAKEOFF_BLEND_NANOS)
-    }
-
     fun clipAt(sample: Int): RunnerClip = checkNotNull(clips[sample])
     fun indexAt(sample: Int): Int = indices[clipAt(sample).ordinal]
     fun timeAt(sample: Int): Long = playheads[sample]
@@ -128,18 +126,26 @@ internal class RunnerPlayback(
         }
     }
 
-    fun advanceTrack(elapsedNanos: Long, flightProgress: Float) {
-        if (paused || sampleCount == 0) return
+    fun advanceTrack(elapsedNanos: Long, flightProgress: Float, transition: Transition = Transition.NONE) {
+        if (paused) return
+
+        when (transition) {
+            Transition.NONE -> Unit
+            Transition.JUMP -> if (isAvailable(RunnerClip.JUMP)) {
+                startClip(RunnerClip.JUMP, blendNanos = TAKEOFF_BLEND_NANOS)
+            }
+            Transition.LAND -> reset(RunnerClip.LAND)
+            // The first Slide pose already fits the lowered collider.
+            Transition.SLIDE_START -> if (isAvailable(RunnerClip.SLIDE)) reset(RunnerClip.SLIDE)
+            Transition.SLIDE_END -> if (activeClip == RunnerClip.SLIDE) resumeRunAtContact()
+        }
+        if (sampleCount == 0) return
 
         var step = elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS)
         if (activeClip == RunnerClip.LAND) {
             val remaining = durations[RunnerClip.LAND.ordinal] - playheads[sampleCount - 1]
             if (step >= remaining) {
-                reset(RunnerClip.RUN)
-                if (activeClip == RunnerClip.RUN) {
-                    // Land's last pose matches Run's frame 11 at 30 fps.
-                    playheads[0] = RUN_AFTER_LAND_NANOS % durations[RunnerClip.RUN.ordinal]
-                }
+                resumeRunAtContact()
                 step -= remaining
             }
         }
@@ -147,6 +153,14 @@ internal class RunnerPlayback(
         if (activeClip == RunnerClip.JUMP) {
             val duration = durations[RunnerClip.JUMP.ordinal]
             playheads[sampleCount - 1] = (duration.toDouble() * flightProgress).roundToLong()
+        }
+    }
+
+    private fun resumeRunAtContact() {
+        reset(RunnerClip.RUN)
+        if (activeClip == RunnerClip.RUN) {
+            // Land and Slide both end at Run's frame 11 at 30 fps.
+            playheads[0] = RUN_CONTACT_NANOS % durations[RunnerClip.RUN.ordinal]
         }
     }
 
@@ -238,7 +252,7 @@ internal class RunnerPlayback(
         const val STANDARD_BLEND_NANOS = 270_000_000L
         const val INTERRUPT_BLEND_NANOS = 200_000_000L
         const val TAKEOFF_BLEND_NANOS = 80_000_000L
-        const val RUN_AFTER_LAND_NANOS = 366_666_667L
+        const val RUN_CONTACT_NANOS = 366_666_667L
         const val IDLE_INTERVAL_NANOS = 5_000_000_000L
     }
 }

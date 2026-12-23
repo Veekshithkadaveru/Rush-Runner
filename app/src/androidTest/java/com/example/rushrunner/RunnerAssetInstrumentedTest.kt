@@ -65,10 +65,7 @@ class RunnerAssetInstrumentedTest {
         val durations = (0 until animator.animationCount).associate { index ->
             animator.getAnimationName(index) to animator.getAnimationDuration(index)
         }
-        assertEquals(
-            setOf("Idle", "Run", "HeadphoneAdjust", "LookAround", "Stretch", "Backflip", "Victory", "Jump", "Land"),
-            durations.keys,
-        )
+        assertEquals(RunnerClip.entries.map(RunnerClip::gltfName).toSet(), durations.keys)
         assertEquals(animator.animationCount, durations.size)
         assertTrue(durations.values.all { it.isFinite() && it > 0f })
         assertEquals("Idle duration", 4.00f, durations["Idle"] ?: -1f, 0.05f)
@@ -80,6 +77,7 @@ class RunnerAssetInstrumentedTest {
         assertEquals("Victory duration", 2.00f, durations["Victory"] ?: -1f, 0.02f)
         assertEquals("Jump duration", 0.60f, durations["Jump"] ?: -1f, 0.002f)
         assertEquals("Land duration", 0.20f, durations["Land"] ?: -1f, 0.002f)
+        assertEquals("Slide duration", 0.80f, durations["Slide"] ?: -1f, 0.002f)
         for (index in 0 until animator.animationCount) {
             val duration = animator.getAnimationDuration(index)
             animator.applyAnimation(index, 0f)
@@ -144,7 +142,7 @@ class RunnerAssetInstrumentedTest {
         val restRoot = transforms.getTransform(root, FloatArray(16))
         val matrix = FloatArray(16)
 
-        for (clip in listOf("Jump", "Land")) {
+        for (clip in listOf("Jump", "Land", "Slide")) {
             val index = indices.getValue(clip)
             val duration = animator.getAnimationDuration(index)
             for (sample in 0..60) {
@@ -165,6 +163,7 @@ class RunnerAssetInstrumentedTest {
 
         checkHandoff("Jump", "Land", 0f)
         checkHandoff("Land", "Run", 11f / 30f)
+        checkHandoff("Slide", "Run", 11f / 30f)
     }
 
     @Test
