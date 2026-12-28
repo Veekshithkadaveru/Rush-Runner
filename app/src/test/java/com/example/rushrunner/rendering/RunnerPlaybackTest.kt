@@ -292,7 +292,12 @@ class RunnerPlaybackTest {
 
         fun advance(elapsedNanos: Long) {
             val transition = movement.advance(elapsedNanos)
-            playback.advanceTrack(movement.poseStepNanos, movement.flightProgress, transition)
+            playback.advanceTrack(
+                movement.poseStepNanos,
+                movement.flightProgress,
+                transition,
+                movement.activeSlideElapsedNanos,
+            )
         }
 
         advance(30_000_000L)
@@ -305,18 +310,25 @@ class RunnerPlaybackTest {
 
         repeat(12) { advance(50_000_000L) }
         assertEquals(RunnerClip.SLIDE, playback.activeClip)
-        assertEquals(600_000_000L, playback.timeAt(0))
+        // Extended slide keeps the character low well past the old 600 ms mark.
+        assertEquals(1.20f, movement.collisionHeightMeters, 0f)
+        assertTrue(playback.timeAt(0) < 600_000_000L)
+
+        repeat(10) { advance(50_000_000L) }
+        assertEquals(RunnerClip.SLIDE, playback.activeClip)
+        val clipLowEnd = (durationOf(RunnerClip.SLIDE) * 3L) / 4L
+        assertEquals(clipLowEnd, playback.timeAt(0))
         assertEquals(1.85f, movement.collisionHeightMeters, 0f)
 
         playback.paused = true
-        playback.advanceTrack(50_000_000L, movement.flightProgress)
-        assertEquals(600_000_000L, playback.timeAt(0))
+        playback.advanceTrack(50_000_000L, movement.flightProgress, slideElapsedNanos = movement.activeSlideElapsedNanos)
+        assertEquals(clipLowEnd, playback.timeAt(0))
         playback.paused = false
         advance(0L)
         repeat(3) { advance(50_000_000L) }
         advance(30_000_000L)
         assertEquals(RunnerClip.SLIDE, playback.activeClip)
-        assertEquals(780_000_000L, playback.timeAt(0))
+        assertEquals(780_000_000.0, playback.timeAt(0).toDouble(), 20.0)
 
         advance(27_000_000L)
         assertEquals(RunnerClip.RUN, playback.activeClip)

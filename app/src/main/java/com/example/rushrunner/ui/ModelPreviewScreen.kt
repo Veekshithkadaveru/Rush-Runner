@@ -50,6 +50,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.example.rushrunner.BuildConfig
 import com.example.rushrunner.R
 import com.example.rushrunner.gameplay.LaneDirection
+import com.example.rushrunner.gameplay.ObstacleType
 import com.example.rushrunner.gameplay.SwipeDetector
 import com.example.rushrunner.gameplay.SwipeDirection
 import com.example.rushrunner.rendering.ModelPreviewRenderer
@@ -77,6 +78,9 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
     var requestedClip by remember { mutableStateOf(RunnerClip.IDLE) }
     var clipRequest by remember { mutableIntStateOf(0) }
     var fps by remember { mutableStateOf<Int?>(null) }
+    var debugBounds by rememberSaveable { mutableStateOf(false) }
+    var hitCount by remember { mutableIntStateOf(0) }
+    var lastHitType by remember { mutableStateOf<ObstacleType?>(null) }
     val density = LocalDensity.current.density
     val swipeDetector = remember { SwipeDetector(density) }
     val surfaceRef = remember { SurfaceRef() }
@@ -126,6 +130,10 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                             context, lifecycle, activeClip,
                             onFpsChanged = { fps = it },
                             onActiveClipChanged = { activeClip = it },
+                            onObstacleHitChanged = { count, type ->
+                                hitCount = count
+                                lastHitType = type
+                            },
                         ).also { surfaceRef.view = it }
                     },
                     modifier = Modifier.matchParentSize(),
@@ -136,13 +144,28 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                     update = { surface ->
                         surfaceRef.view = surface
                         when (mode) {
-                            PreviewMode.TRACK -> surface.showRun()
-                            PreviewMode.INSPECTION -> surface.show(
-                                PreviewModel.RIGGED_RUNNER, runnerYaw, requestedClip, clipRequest, PreviewSpeed.NORMAL,
-                            )
-                            PreviewMode.COIN -> surface.show(
-                                PreviewModel.COIN, 0f, RunnerClip.IDLE, 0, PreviewSpeed.NORMAL,
-                            )
+                            PreviewMode.TRACK -> {
+                                surface.showRun()
+                                if (BuildConfig.DEBUG) {
+                                    surface.setDebugCollisionBoundsEnabled(debugBounds)
+                                }
+                            }
+                            PreviewMode.INSPECTION -> {
+                                if (BuildConfig.DEBUG) {
+                                    surface.setDebugCollisionBoundsEnabled(false)
+                                }
+                                surface.show(
+                                    PreviewModel.RIGGED_RUNNER, runnerYaw, requestedClip, clipRequest, PreviewSpeed.NORMAL,
+                                )
+                            }
+                            PreviewMode.COIN -> {
+                                if (BuildConfig.DEBUG) {
+                                    surface.setDebugCollisionBoundsEnabled(false)
+                                }
+                                surface.show(
+                                    PreviewModel.COIN, 0f, RunnerClip.IDLE, 0, PreviewSpeed.NORMAL,
+                                )
+                            }
                         }
                     },
                 )
@@ -235,16 +258,53 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                     }
                 }
             } else if (mode == PreviewMode.TRACK) {
-                Text(
-                    text = stringResource(R.string.track_controls_hint),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
+                if (BuildConfig.DEBUG) {
+                    val hitText = lastHitType?.let { type ->
+                        stringResource(R.string.debug_hit_count_with_type, hitCount, stringResource(type.labelRes()))
+                    } ?: stringResource(R.string.debug_hit_count, hitCount)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(
                             start = 24.dp, end = 20.dp, top = 4.dp, bottom = if (isLandscape) 0.dp else 8.dp,
                         ),
-                    color = SecondaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = stringResource(R.string.track_controls_hint),
+                                color = SecondaryText,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Text(
+                                text = hitText,
+                                modifier = Modifier.padding(top = 2.dp),
+                                color = if (hitCount > 0) Accent else SecondaryText,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { debugBounds = !debugBounds },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (debugBounds) R.string.debug_hide_bounds else R.string.debug_show_bounds,
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = stringResource(R.string.track_controls_hint),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = 24.dp, end = 20.dp, top = 4.dp, bottom = if (isLandscape) 0.dp else 8.dp,
+                            ),
+                        color = SecondaryText,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
     }
@@ -294,6 +354,14 @@ private fun PreviewHeader(
     }
 }
 
+private fun ObstacleType.labelRes(): Int = when (this) {
+    ObstacleType.BLOCKER -> R.string.obstacle_blocker
+    ObstacleType.HURDLE -> R.string.obstacle_hurdle
+    ObstacleType.OVERHEAD_BAR -> R.string.obstacle_overhead_bar
+    ObstacleType.CAR_SEDAN -> R.string.obstacle_car_sedan
+    ObstacleType.CAR_SUV -> R.string.obstacle_car_suv
+}
+
 private class SurfaceRef(var view: PreviewSurfaceView? = null)
 
 private class PreviewSurfaceView(
@@ -302,8 +370,11 @@ private class PreviewSurfaceView(
     initialClip: RunnerClip?,
     onFpsChanged: (Int?) -> Unit,
     onActiveClipChanged: (RunnerClip?) -> Unit,
+    onObstacleHitChanged: (Int, ObstacleType?) -> Unit,
 ) : SurfaceView(context), DefaultLifecycleObserver {
-    private val renderer = ModelPreviewRenderer(this, initialClip, onFpsChanged, onActiveClipChanged)
+    private val renderer = ModelPreviewRenderer(
+        this, initialClip, onFpsChanged, onActiveClipChanged, onObstacleHitChanged,
+    )
 
     init {
         lifecycle.addObserver(this)
@@ -319,6 +390,8 @@ private class PreviewSurfaceView(
         renderer.show(model, yaw, clip, clipRequest, speed)
 
     fun showRun() = renderer.showRun()
+
+    fun setDebugCollisionBoundsEnabled(enabled: Boolean) = renderer.setDebugCollisionBoundsEnabled(enabled)
 
     fun dispatchSwipe(direction: SwipeDirection) {
         when (direction) {

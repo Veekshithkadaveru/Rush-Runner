@@ -28,15 +28,15 @@ class JumpMovementTest {
                     peakHeight = height
                     peakTimeNanos = frameTimeNanos
                 }
-                val progress = frameTimeNanos / 600_000_000.0
-                val expectedHeight = (4.0 * 1.05 * progress * (1.0 - progress)).coerceAtLeast(0.0)
+                val progress = frameTimeNanos / 800_000_000.0
+                val expectedHeight = (4.0 * 1.45 * progress * (1.0 - progress)).coerceAtLeast(0.0)
                 assertEquals(expectedHeight.toFloat(), height, 0.00001f)
-                assertEquals(frameTimeNanos < 600_000_000L, jump.isAirborne)
+                assertEquals(frameTimeNanos < 800_000_000L, jump.isAirborne)
                 previousTimeNanos = frameTimeNanos
             }
-            assertEquals(1.05f, peakHeight, 0.00001f)
-            assertEquals(300_000_000L, peakTimeNanos)
-            assertEquals(600_000_000L, contactTimeNanos)
+            assertEquals(1.45f, peakHeight, 0.00001f)
+            assertEquals(400_000_000L, peakTimeNanos)
+            assertEquals(800_000_000L, contactTimeNanos)
             assertEquals(0f, jump.heightMeters, 0f)
             assertEquals(1f, jump.flightProgress, 0f)
         }
@@ -46,7 +46,7 @@ class JumpMovementTest {
     fun extraFlightTimeIsAvailableToLandingExactlyOnce() {
         val jump = JumpMovement()
         jump.requestJump()
-        repeat(11) { assertFalse(jump.advance(50_000_000L)) }
+        repeat(15) { assertFalse(jump.advance(50_000_000L)) }
         assertFalse(jump.advance(41_000_000L))
 
         assertTrue(jump.advance(20_000_000L))
@@ -68,7 +68,7 @@ class JumpMovementTest {
         assertEquals(0f, jump.heightMeters, 0f)
         assertFalse(jump.requestJump())
 
-        repeat(11) {
+        repeat(15) {
             assertFalse(jump.advance(50_000_000L))
             assertFalse(jump.requestJump())
         }
@@ -78,7 +78,7 @@ class JumpMovementTest {
         assertTrue(jump.requestJump())
         assertEquals(0f, jump.flightProgress, 0f)
         assertFalse(jump.advance(50_000_000L))
-        assertEquals(0.320833f, jump.heightMeters, 0.00001f)
+        assertEquals(0.339844f, jump.heightMeters, 0.00001f)
     }
 
     @Test
@@ -94,7 +94,7 @@ class JumpMovementTest {
             lanes.advance(50_000_000L)
         }
         assertTrue(jump.isAirborne)
-        assertEquals(0.933333f, jump.heightMeters, 0.00001f)
+        assertEquals(1.45f, jump.heightMeters, 0.00001f)
         assertTrue(lanes.currentX < -2.5f)
 
         repeat(8) {
@@ -112,8 +112,8 @@ class JumpMovementTest {
         val jump = JumpMovement()
         track.advanceFrame(0L)
         jump.requestJump()
-        for (frame in 1..5) jump.advance(track.advanceFrame(frame * 50_000_000L))
-        jump.advance(track.advanceFrame(297_000_000L))
+        for (frame in 1..7) jump.advance(track.advanceFrame(frame * 50_000_000L))
+        jump.advance(track.advanceFrame(397_000_000L))
         val heightAtPause = jump.heightMeters
         val progressAtPause = jump.flightProgress
 
@@ -140,8 +140,8 @@ class JumpMovementTest {
 
         assertFalse(jump.advance(Long.MAX_VALUE))
         assertTrue(jump.isAirborne)
-        assertEquals(0.320833f, jump.heightMeters, 0.00001f)
-        assertEquals(1f / 12f, jump.flightProgress, 0.00001f)
+        assertEquals(0.339844f, jump.heightMeters, 0.00001f)
+        assertEquals(1f / 16f, jump.flightProgress, 0.00001f)
 
         jump.reset()
         assertFalse(jump.isAirborne)
@@ -150,6 +150,6 @@ class JumpMovementTest {
         assertEquals(0L, jump.landingRemainderNanos)
         assertTrue(jump.requestJump())
         assertFalse(jump.advance(50_000_000L))
-        assertEquals(0.320833f, jump.heightMeters, 0.00001f)
+        assertEquals(0.339844f, jump.heightMeters, 0.00001f)
     }
 }

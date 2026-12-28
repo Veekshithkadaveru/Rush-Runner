@@ -77,8 +77,8 @@ internal class JumpMovement {
         const val STEP_SECONDS = STEP_NANOS / NANOS_PER_SECOND
         const val MAX_ADVANCE_NANOS = 50_000_000L
 
-        const val APEX_HEIGHT_METERS = 1.05
-        const val FLIGHT_DURATION_NANOS = 600_000_000L
+        const val APEX_HEIGHT_METERS = 1.45
+        const val FLIGHT_DURATION_NANOS = 800_000_000L
         const val APEX_TIME_SECONDS = FLIGHT_DURATION_NANOS / (2 * NANOS_PER_SECOND)
 
         // At the apex the height is half of gravity times the ascent time squared.

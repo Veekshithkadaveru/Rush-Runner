@@ -20,15 +20,15 @@ class RunnerMovementTest {
             var lastTimeNanos = 0L
             var recoveryCount = 0
             var previousHeight = runner.collisionHeightMeters
-            for (frame in 1..updatesPerSecond) {
+            for (frame in 1..(updatesPerSecond * 2)) {
                 val timeNanos = frame * 1_000_000_000L / updatesPerSecond
                 val transition = runner.advance(timeNanos - lastTimeNanos)
-                val expectedHeight = if (timeNanos < 600_000_000L) 1.20f else 1.85f
+                val expectedHeight = if (timeNanos < 1_100_000_000L) 1.20f else 1.85f
                 assertEquals(expectedHeight, runner.collisionHeightMeters, 0f)
                 if (runner.collisionHeightMeters != previousHeight) recoveryCount++
-                val expectedProgress = ((timeNanos - 600_000_000L) / 200_000_000.0).coerceIn(0.0, 1.0)
+                val expectedProgress = ((timeNanos - 1_100_000_000L) / 200_000_000.0).coerceIn(0.0, 1.0)
                 assertEquals(expectedProgress.toFloat(), runner.slideRecoveryProgress, 0.000001f)
-                val expectedTransition = if (timeNanos == 800_000_000L) Transition.SLIDE_END else Transition.NONE
+                val expectedTransition = if (timeNanos == 1_300_000_000L) Transition.SLIDE_END else Transition.NONE
                 assertEquals(expectedTransition, transition)
                 assertEquals(0f, runner.heightMeters, 0f)
                 previousHeight = runner.collisionHeightMeters
@@ -46,7 +46,7 @@ class RunnerMovementTest {
         assertFalse(runner.requestJump())
         assertEquals(Transition.SLIDE_START, runner.advance(0L))
 
-        repeat(11) { assertEquals(Transition.NONE, runner.advance(50_000_000L)) }
+        repeat(21) { assertEquals(Transition.NONE, runner.advance(50_000_000L)) }
         assertEquals(Transition.NONE, runner.advance(49_999_999L))
         assertEquals(1.20f, runner.collisionHeightMeters, 0f)
         assertFalse(runner.requestSlide())
@@ -77,7 +77,7 @@ class RunnerMovementTest {
         assertFalse(runner.requestSlide())
         assertEquals(Transition.JUMP, runner.advance(50_000_000L))
 
-        repeat(11) {
+        repeat(15) {
             assertEquals(Transition.NONE, runner.advance(50_000_000L))
             assertEquals(1.85f, runner.collisionHeightMeters, 0f)
             assertFalse(runner.requestSlide())
@@ -110,8 +110,8 @@ class RunnerMovementTest {
         assertEquals(Transition.SLIDE_START, runner.advance(track.advanceFrame(firstResumeNanos)))
         assertEquals(1.20f, runner.collisionHeightMeters, 0f)
 
-        for (frame in 1..11) runner.advance(track.advanceFrame(firstResumeNanos + frame * 50_000_000L))
-        runner.advance(track.advanceFrame(firstResumeNanos + 599_999_999L))
+        for (frame in 1..21) runner.advance(track.advanceFrame(firstResumeNanos + frame * 50_000_000L))
+        runner.advance(track.advanceFrame(firstResumeNanos + 1_099_999_999L))
         runner.clearPendingInput()
         track.resetFrameClock()
         val secondResumeNanos = 20_000_000_000L

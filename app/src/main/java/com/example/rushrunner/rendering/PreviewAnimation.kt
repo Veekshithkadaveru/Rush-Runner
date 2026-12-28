@@ -1,5 +1,6 @@
 package com.example.rushrunner.rendering
 
+import com.example.rushrunner.gameplay.RunnerMovement
 import com.example.rushrunner.gameplay.RunnerMovement.Transition
 import kotlin.math.roundToLong
 import kotlin.random.Random
@@ -126,7 +127,12 @@ internal class RunnerPlayback(
         }
     }
 
-    fun advanceTrack(elapsedNanos: Long, flightProgress: Float, transition: Transition = Transition.NONE) {
+    fun advanceTrack(
+        elapsedNanos: Long,
+        flightProgress: Float,
+        transition: Transition = Transition.NONE,
+        slideElapsedNanos: Long = -1L,
+    ) {
         if (paused) return
 
         when (transition) {
@@ -153,7 +159,46 @@ internal class RunnerPlayback(
         if (activeClip == RunnerClip.JUMP) {
             val duration = durations[RunnerClip.JUMP.ordinal]
             playheads[sampleCount - 1] = (duration.toDouble() * flightProgress).roundToLong()
+        } else if (activeClip == RunnerClip.SLIDE && slideElapsedNanos >= 0L) {
+            playheads[sampleCount - 1] = mapSlideClipTime(
+                slideElapsedNanos = slideElapsedNanos,
+                clipDurationNanos = durations[RunnerClip.SLIDE.ordinal],
+            )
         }
+    }
+
+    /**
+     * Stretches the 0.60 s low-slide section of the Slide clip smoothly across the extended
+     * [RunnerMovement.SLIDE_LOW_DURATION_NANOS] hold while preserving crisp entry/gather/recovery.
+     */
+    private fun mapSlideClipTime(slideElapsedNanos: Long, clipDurationNanos: Long): Long {
+        val lowEnd = RunnerMovement.SLIDE_LOW_DURATION_NANOS
+        val totalEnd = RunnerMovement.SLIDE_DURATION_NANOS
+        val clipLowEnd = (clipDurationNanos * 3L) / 4L
+        val elapsed = slideElapsedNanos.coerceIn(0L, totalEnd)
+        return when {
+            elapsed <= SLIDE_ENTRY_REAL_NANOS -> {
+                val clipEntry = (clipLowEnd * SLIDE_ENTRY_CLIP_FRACTION).roundToLong()
+                (clipEntry * elapsed) / SLIDE_ENTRY_REAL_NANOS
+            }
+            elapsed < lowEnd - SLIDE_GATHER_REAL_NANOS -> {
+                val clipEntry = (clipLowEnd * SLIDE_ENTRY_CLIP_FRACTION).roundToLong()
+                val clipGatherStart = (clipLowEnd * SLIDE_GATHER_CLIP_FRACTION).roundToLong()
+                val holdSpan = (lowEnd - SLIDE_GATHER_REAL_NANOS) - SLIDE_ENTRY_REAL_NANOS
+                val progress = (elapsed - SLIDE_ENTRY_REAL_NANOS).toDouble() / holdSpan
+                clipEntry + ((clipGatherStart - clipEntry) * progress).roundToLong()
+            }
+            elapsed < lowEnd -> {
+                val clipGatherStart = (clipLowEnd * SLIDE_GATHER_CLIP_FRACTION).roundToLong()
+                val progress = (elapsed - (lowEnd - SLIDE_GATHER_REAL_NANOS)).toDouble() / SLIDE_GATHER_REAL_NANOS
+                clipGatherStart + ((clipLowEnd - clipGatherStart) * progress).roundToLong()
+            }
+            else -> {
+                val recoverySpan = (totalEnd - lowEnd).coerceAtLeast(1L)
+                val progress = (elapsed - lowEnd).toDouble() / recoverySpan
+                clipLowEnd + ((clipDurationNanos - clipLowEnd) * progress).roundToLong()
+            }
+        }.coerceIn(0L, clipDurationNanos)
     }
 
     private fun resumeRunAtContact() {
@@ -254,5 +299,9 @@ internal class RunnerPlayback(
         const val TAKEOFF_BLEND_NANOS = 80_000_000L
         const val RUN_CONTACT_NANOS = 366_666_667L
         const val IDLE_INTERVAL_NANOS = 5_000_000_000L
+        const val SLIDE_ENTRY_REAL_NANOS = 150_000_000L
+        const val SLIDE_GATHER_REAL_NANOS = 150_000_000L
+        const val SLIDE_ENTRY_CLIP_FRACTION = 0.28
+        const val SLIDE_GATHER_CLIP_FRACTION = 0.75
     }
 }

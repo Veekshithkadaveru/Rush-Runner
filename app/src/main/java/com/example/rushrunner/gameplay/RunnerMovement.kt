@@ -15,6 +15,9 @@ internal class RunnerMovement {
     val flightProgress: Float
         get() = jump.flightProgress
 
+    val activeSlideElapsedNanos: Long
+        get() = slideElapsedNanos
+
     val collisionHeightMeters: Float
         get() = if (slideElapsedNanos < RECOVERY_START_NANOS) {
             SLIDE_COLLISION_HEIGHT_METERS
@@ -87,11 +90,14 @@ internal class RunnerMovement {
         poseStepNanos = 0L
     }
 
-    private companion object {
-        const val MAX_FRAME_NANOS = 50_000_000L
-        const val SLIDE_DURATION_NANOS = 800_000_000L
-        const val RECOVERY_START_NANOS = 600_000_000L
-        const val SLIDE_COLLISION_HEIGHT_METERS = 1.20f
-        const val UPRIGHT_COLLISION_HEIGHT_METERS = 1.85f
+    companion object {
+        const val SLIDE_LOW_DURATION_NANOS = 1_100_000_000L
+        const val SLIDE_RECOVERY_DURATION_NANOS = 200_000_000L
+        const val SLIDE_DURATION_NANOS = SLIDE_LOW_DURATION_NANOS + SLIDE_RECOVERY_DURATION_NANOS
+
+        private const val MAX_FRAME_NANOS = 50_000_000L
+        private const val RECOVERY_START_NANOS = SLIDE_LOW_DURATION_NANOS
+        private const val SLIDE_COLLISION_HEIGHT_METERS = 1.20f
+        private const val UPRIGHT_COLLISION_HEIGHT_METERS = 1.85f
     }
 }
