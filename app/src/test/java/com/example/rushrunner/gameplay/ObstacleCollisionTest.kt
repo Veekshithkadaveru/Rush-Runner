@@ -103,7 +103,7 @@ class ObstacleCollisionTest {
     }
 
     @Test
-    fun earlySlideRecoveryHitsOverheadBarAtExact1100msBoundary() {
+    fun earlySlideRecoveryHitsOverheadBarAtExact800msBoundary() {
         val runner = RunnerMovement()
         val lane = LaneMovement()
         val bar = ObstacleInstance(id = 1, type = ObstacleType.OVERHEAD_BAR, lane = 0, z = 0f)
@@ -112,7 +112,7 @@ class ObstacleCollisionTest {
 
         assertTrue(runner.requestSlide())
         assertEquals(Transition.SLIDE_START, runner.advance(50_000_000L))
-        repeat(21) { assertEquals(Transition.NONE, runner.advance(50_000_000L)) }
+        repeat(15) { assertEquals(Transition.NONE, runner.advance(50_000_000L)) }
         assertEquals(Transition.NONE, runner.advance(49_999_999L))
         assertEquals(SLIDE_HEIGHT, runner.collisionHeightMeters, 0f)
 
@@ -122,7 +122,7 @@ class ObstacleCollisionTest {
         assertEquals(0, beforeRecovery)
         assertFalse(bar.hitEmitted)
 
-        // +1 ns crosses 1100 ms recovery boundary: collision height snaps to 1.85 m.
+        // +1 ns crosses 800 ms recovery boundary: collision height snaps to 1.85 m.
         assertEquals(Transition.NONE, runner.advance(1L))
         assertEquals(UPRIGHT_HEIGHT, runner.collisionHeightMeters, 0f)
         val atRecovery = checker.checkAll(obstacles, lane, runner) { type, id, z ->
@@ -142,7 +142,7 @@ class ObstacleCollisionTest {
 
         assertTrue(runner.requestSlide())
         assertEquals(Transition.SLIDE_START, runner.advance(0L))
-        repeat(21) { runner.advance(50_000_000L) }
+        repeat(15) { runner.advance(50_000_000L) }
         runner.advance(49_000_000L)
 
         // Still sliding while entering the overhead bar.

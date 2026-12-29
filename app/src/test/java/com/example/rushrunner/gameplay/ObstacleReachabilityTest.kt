@@ -75,8 +75,8 @@ class ObstacleReachabilityTest {
 
         val lateSlide = centerOnly(25.0)
         val prefix = checkNotNull(reach(lateSlide, bar))
-        assertNull(ObstacleReachability.extend(prefix, listOf(centerOnly(44.0, HURDLE)), SPEED))
-        assertNotNull(ObstacleReachability.extend(prefix, listOf(centerOnly(47.0, HURDLE)), SPEED))
+        assertNull(ObstacleReachability.extend(prefix, listOf(centerOnly(41.0, HURDLE)), SPEED))
+        assertNotNull(ObstacleReachability.extend(prefix, listOf(centerOnly(44.0, HURDLE)), SPEED))
     }
 
     @Test
