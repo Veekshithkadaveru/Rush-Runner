@@ -4,7 +4,12 @@ internal class EndlessTrack {
     var sectionLengthsTravelled = 0L
         private set
 
+    var speedMetersPerSecond: Double = SPEED_METERS_PER_SECOND.toDouble()
+        private set
+
     private var progressNanos = 0L
+    private var progressMeters = 0.0
+    private var usingVariableSpeed = false
     private var lastFrameNanos = 0L
     private var hasFrameTime = false
 
@@ -12,15 +17,34 @@ internal class EndlessTrack {
         get() = sectionLengthsTravelled * SECTION_LENGTH_METERS.toDouble() + sectionProgressMeters
 
     private val sectionProgressMeters: Double
-        get() = progressNanos.toDouble() / NANOS_PER_METER
+        get() = if (usingVariableSpeed) progressMeters else progressNanos.toDouble() / NANOS_PER_METER
+
+    fun setSpeedMetersPerSecond(speed: Double) {
+        require(speed.isFinite() && speed > 0.0) { "Invalid track speed: $speed" }
+        if (!usingVariableSpeed && speed != SPEED_METERS_PER_SECOND.toDouble()) {
+            progressMeters = progressNanos.toDouble() / NANOS_PER_METER
+            usingVariableSpeed = true
+        }
+        speedMetersPerSecond = speed
+    }
 
     fun advance(elapsedNanos: Long) {
         if (elapsedNanos <= 0L) return
 
-        // Keep the phase of the current section exact even after long runs or large updates.
-        progressNanos += elapsedNanos % SECTION_DURATION_NANOS
-        sectionLengthsTravelled += elapsedNanos / SECTION_DURATION_NANOS + progressNanos / SECTION_DURATION_NANOS
-        progressNanos %= SECTION_DURATION_NANOS
+        if (!usingVariableSpeed) {
+            // Keep the phase of the current section exact even after long runs or large updates.
+            progressNanos += elapsedNanos % SECTION_DURATION_NANOS
+            sectionLengthsTravelled += elapsedNanos / SECTION_DURATION_NANOS + progressNanos / SECTION_DURATION_NANOS
+            progressNanos %= SECTION_DURATION_NANOS
+            return
+        }
+
+        progressMeters += (elapsedNanos.toDouble() / NANOS_PER_SECOND) * speedMetersPerSecond
+        val wraps = (progressMeters / SECTION_LENGTH_METERS).toLong()
+        if (wraps > 0L) {
+            sectionLengthsTravelled += wraps
+            progressMeters -= wraps * SECTION_LENGTH_METERS.toDouble()
+        }
     }
 
     fun resetFrameClock() {
@@ -29,7 +53,10 @@ internal class EndlessTrack {
 
     fun reset() {
         sectionLengthsTravelled = 0L
+        speedMetersPerSecond = SPEED_METERS_PER_SECOND.toDouble()
         progressNanos = 0L
+        progressMeters = 0.0
+        usingVariableSpeed = false
         resetFrameClock()
     }
 
@@ -62,6 +89,7 @@ internal class EndlessTrack {
 
         const val RECYCLE_Z_METERS = 8f
         const val SPEED_METERS_PER_SECOND = 10L
+        private const val NANOS_PER_SECOND = 1_000_000_000.0
         private const val NANOS_PER_METER = 1_000_000_000L / SPEED_METERS_PER_SECOND
         private const val SECTION_DURATION_NANOS = SECTION_LENGTH_METERS.toLong() * NANOS_PER_METER
         private const val MAX_FRAME_NANOS = 50_000_000L

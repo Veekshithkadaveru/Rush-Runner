@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -58,6 +59,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.example.rushrunner.BuildConfig
 import com.example.rushrunner.R
+import com.example.rushrunner.gameplay.BestDistanceTracker
 import com.example.rushrunner.gameplay.LaneDirection
 import com.example.rushrunner.gameplay.ObstacleType
 import com.example.rushrunner.gameplay.RunResult
@@ -67,6 +69,7 @@ import com.example.rushrunner.rendering.ModelPreviewRenderer
 import com.example.rushrunner.rendering.PreviewModel
 import com.example.rushrunner.rendering.PreviewSpeed
 import com.example.rushrunner.rendering.RunnerClip
+import com.example.rushrunner.storage.SharedPreferencesDistanceRecordStore
 
 private val PreviewNavy = Color(0xFF040916)
 private val PreviewText = Color(0xFFF3F6FC)
@@ -75,13 +78,21 @@ private val Accent = Color(0xFF89E7D7)
 private val CoinGold = Color(0xFFFFCC39)
 
 private val RunResultSaver = listSaver<RunResult?, Any>(
-    save = { result -> result?.let { listOf(it.distanceMeters, it.obstacleType.name, it.coinsCollected) }.orEmpty() },
+    save = { result ->
+        result?.let {
+            listOf(it.distanceMeters, it.obstacleType.name, it.coinsCollected, it.bestDistanceMeters, it.isNewBest)
+        }.orEmpty()
+    },
     restore = { saved ->
         if (saved.size < 2) return@listSaver null
         val distance = saved[0] as? Double ?: return@listSaver null
         val obstacleName = saved[1] as? String ?: return@listSaver null
         val coins = saved.getOrNull(2) as? Int ?: 0
-        ObstacleType.entries.firstOrNull { it.name == obstacleName }?.let { RunResult(distance, it, coins) }
+        val best = saved.getOrNull(3) as? Long ?: BestDistanceTracker.wholeMetersOf(distance)
+        val isNewBest = saved.getOrNull(4) as? Boolean ?: false
+        ObstacleType.entries.firstOrNull { it.name == obstacleName }?.let {
+            RunResult(distance, it, coins, best, isNewBest)
+        }
     },
 )
 
@@ -103,6 +114,11 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
     var debugBounds by rememberSaveable { mutableStateOf(false) }
     var hitCount by remember { mutableIntStateOf(0) }
     var lastHitType by remember { mutableStateOf<ObstacleType?>(null) }
+    val context = LocalContext.current
+    var distanceMeters by remember { mutableStateOf(0L) }
+    var bestDistanceMeters by remember {
+        mutableStateOf(SharedPreferencesDistanceRecordStore(context).readBestDistanceMeters())
+    }
     var coinCount by remember { mutableIntStateOf(0) }
     var runResult by rememberSaveable(stateSaver = RunResultSaver) { mutableStateOf<RunResult?>(null) }
     var hasLiveResult by remember { mutableStateOf(false) }
@@ -136,6 +152,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
     val changeMode: (PreviewMode) -> Unit = {
         runResult = null
         hasLiveResult = false
+        distanceMeters = 0L
         coinCount = 0
         mode = it
     }
@@ -169,10 +186,14 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                                     lastHitType = type
                                     if (count > 0) swipeDetector.reset()
                                 },
+                                onDistanceChanged = { meters -> distanceMeters = meters },
+                                onBestDistanceChanged = { best -> bestDistanceMeters = best },
                                 onCoinCountChanged = { count -> coinCount = count },
                                 onRunEnded = { result ->
                                     if (mode == PreviewMode.TRACK) {
                                         swipeDetector.reset()
+                                        distanceMeters = BestDistanceTracker.wholeMetersOf(result.distanceMeters)
+                                        bestDistanceMeters = result.bestDistanceMeters
                                         coinCount = result.coinsCollected
                                         hasLiveResult = true
                                         runResult = result
@@ -282,6 +303,13 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                 }
 
                 if (mode == PreviewMode.TRACK && runResult == null) {
+                    DistanceHudBadge(
+                        distanceMeters = distanceMeters,
+                        bestDistanceMeters = bestDistanceMeters,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
                     CoinHudBadge(
                         count = coinCount,
                         modifier = Modifier
@@ -301,6 +329,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                             (showSavedResultOnly || surfaceRef.view?.retryRun() == true)
                         ) {
                             swipeDetector.reset()
+                            distanceMeters = 0L
                             coinCount = 0
                             runResult = null
                             hasLiveResult = false
@@ -385,6 +414,43 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
 }
 
 @Composable
+private fun DistanceHudBadge(
+    distanceMeters: Long,
+    bestDistanceMeters: Long,
+    modifier: Modifier = Modifier,
+) {
+    val description = if (bestDistanceMeters > 0L) {
+        stringResource(R.string.distance_hud_with_best_description, distanceMeters, bestDistanceMeters)
+    } else {
+        stringResource(R.string.distance_hud_description, distanceMeters)
+    }
+    Surface(
+        modifier = modifier.semantics {
+            contentDescription = description
+        },
+        color = PreviewNavy.copy(alpha = 0.82f),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+            Text(
+                text = stringResource(R.string.distance_hud_value, distanceMeters),
+                color = PreviewText,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.titleMedium,
+            )
+            if (bestDistanceMeters > 0L) {
+                Text(
+                    text = stringResource(R.string.best_distance_hud, bestDistanceMeters),
+                    color = Accent,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CoinHudBadge(count: Int, modifier: Modifier = Modifier) {
     val description = stringResource(R.string.coin_hud_description, count)
     Surface(
@@ -429,12 +495,21 @@ private fun RunResultPanel(result: RunResult, modifier: Modifier = Modifier, onR
                 Text(
                     text = stringResource(
                         R.string.run_result_summary,
-                        result.distanceMeters.toLong(),
+                        BestDistanceTracker.wholeMetersOf(result.distanceMeters),
                         result.coinsCollected,
                         stringResource(result.obstacleType.labelRes()),
                     ),
                     color = SecondaryText,
                     style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = if (result.isNewBest) {
+                        stringResource(R.string.run_result_new_best, result.bestDistanceMeters)
+                    } else {
+                        stringResource(R.string.run_result_best, result.bestDistanceMeters)
+                    },
+                    color = if (result.isNewBest) CoinGold else Accent,
+                    style = MaterialTheme.typography.labelMedium,
                 )
             }
             Button(
@@ -511,11 +586,21 @@ private class PreviewSurfaceView(
     onFpsChanged: (Int?) -> Unit,
     onActiveClipChanged: (RunnerClip?) -> Unit,
     onObstacleHitChanged: (Int, ObstacleType?) -> Unit,
+    onDistanceChanged: (Long) -> Unit,
+    onBestDistanceChanged: (Long) -> Unit,
     onCoinCountChanged: (Int) -> Unit,
     onRunEnded: (RunResult) -> Unit,
 ) : SurfaceView(context), DefaultLifecycleObserver {
     private val renderer = ModelPreviewRenderer(
-        this, initialClip, onFpsChanged, onActiveClipChanged, onObstacleHitChanged, onCoinCountChanged, onRunEnded,
+        this,
+        initialClip,
+        onFpsChanged,
+        onActiveClipChanged,
+        onObstacleHitChanged,
+        onDistanceChanged,
+        onBestDistanceChanged,
+        onCoinCountChanged,
+        onRunEnded,
     )
 
     init {
