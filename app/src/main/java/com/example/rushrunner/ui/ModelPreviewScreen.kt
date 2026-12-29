@@ -45,6 +45,7 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -71,11 +72,16 @@ private val PreviewNavy = Color(0xFF040916)
 private val PreviewText = Color(0xFFF3F6FC)
 private val SecondaryText = Color(0xFF9BAEC5)
 private val Accent = Color(0xFF89E7D7)
+private val CoinGold = Color(0xFFFFCC39)
 
 private val RunResultSaver = listSaver<RunResult?, Any>(
-    save = { result -> result?.let { listOf(it.distanceMeters, it.obstacleType.name) }.orEmpty() },
-    restore = { (distance, obstacleName) ->
-        ObstacleType.entries.firstOrNull { it.name == obstacleName }?.let { RunResult(distance as Double, it) }
+    save = { result -> result?.let { listOf(it.distanceMeters, it.obstacleType.name, it.coinsCollected) }.orEmpty() },
+    restore = { saved ->
+        if (saved.size < 2) return@listSaver null
+        val distance = saved[0] as? Double ?: return@listSaver null
+        val obstacleName = saved[1] as? String ?: return@listSaver null
+        val coins = saved.getOrNull(2) as? Int ?: 0
+        ObstacleType.entries.firstOrNull { it.name == obstacleName }?.let { RunResult(distance, it, coins) }
     },
 )
 
@@ -97,6 +103,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
     var debugBounds by rememberSaveable { mutableStateOf(false) }
     var hitCount by remember { mutableIntStateOf(0) }
     var lastHitType by remember { mutableStateOf<ObstacleType?>(null) }
+    var coinCount by remember { mutableIntStateOf(0) }
     var runResult by rememberSaveable(stateSaver = RunResultSaver) { mutableStateOf<RunResult?>(null) }
     var hasLiveResult by remember { mutableStateOf(false) }
     // A recreated activity can show the saved result before it needs a new track scene.
@@ -129,6 +136,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
     val changeMode: (PreviewMode) -> Unit = {
         runResult = null
         hasLiveResult = false
+        coinCount = 0
         mode = it
     }
     BackHandler(enabled = mode != PreviewMode.INSPECTION) { changeMode(PreviewMode.INSPECTION) }
@@ -161,9 +169,11 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                                     lastHitType = type
                                     if (count > 0) swipeDetector.reset()
                                 },
+                                onCoinCountChanged = { count -> coinCount = count },
                                 onRunEnded = { result ->
                                     if (mode == PreviewMode.TRACK) {
                                         swipeDetector.reset()
+                                        coinCount = result.coinsCollected
                                         hasLiveResult = true
                                         runResult = result
                                     }
@@ -271,6 +281,15 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                     )
                 }
 
+                if (mode == PreviewMode.TRACK && runResult == null) {
+                    CoinHudBadge(
+                        count = coinCount,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                }
+
                 runResult?.let { result ->
                     val alignment = when {
                         showSavedResultOnly -> Alignment.Center
@@ -282,6 +301,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                             (showSavedResultOnly || surfaceRef.view?.retryRun() == true)
                         ) {
                             swipeDetector.reset()
+                            coinCount = 0
                             runResult = null
                             hasLiveResult = false
                         }
@@ -365,6 +385,26 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
 }
 
 @Composable
+private fun CoinHudBadge(count: Int, modifier: Modifier = Modifier) {
+    val description = stringResource(R.string.coin_hud_description, count)
+    Surface(
+        modifier = modifier.semantics {
+            contentDescription = description
+        },
+        color = PreviewNavy.copy(alpha = 0.82f),
+        shape = RoundedCornerShape(999.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.coin_hud_count, count),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            color = CoinGold,
+            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.titleMedium,
+        )
+    }
+}
+
+@Composable
 private fun RunResultPanel(result: RunResult, modifier: Modifier = Modifier, onRetry: () -> Unit) {
     Surface(
         modifier = modifier
@@ -390,6 +430,7 @@ private fun RunResultPanel(result: RunResult, modifier: Modifier = Modifier, onR
                     text = stringResource(
                         R.string.run_result_summary,
                         result.distanceMeters.toLong(),
+                        result.coinsCollected,
                         stringResource(result.obstacleType.labelRes()),
                     ),
                     color = SecondaryText,
@@ -470,10 +511,11 @@ private class PreviewSurfaceView(
     onFpsChanged: (Int?) -> Unit,
     onActiveClipChanged: (RunnerClip?) -> Unit,
     onObstacleHitChanged: (Int, ObstacleType?) -> Unit,
+    onCoinCountChanged: (Int) -> Unit,
     onRunEnded: (RunResult) -> Unit,
 ) : SurfaceView(context), DefaultLifecycleObserver {
     private val renderer = ModelPreviewRenderer(
-        this, initialClip, onFpsChanged, onActiveClipChanged, onObstacleHitChanged, onRunEnded,
+        this, initialClip, onFpsChanged, onActiveClipChanged, onObstacleHitChanged, onCoinCountChanged, onRunEnded,
     )
 
     init {

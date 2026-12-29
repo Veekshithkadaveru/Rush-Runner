@@ -17,6 +17,8 @@ internal class TrackObstaclePatterns(
     private val seed: Long = DEFAULT_SEED,
     private val patterns: List<List<ObstaclePatternRow>> = AUTHORED_PATTERNS,
 ) {
+    internal var sectionListener: ((section: Long, rows: List<ObstacleRow>) -> Unit)? = null
+
     private val random = Random(seed)
     private val candidateOrder = IntArray(patterns.size)
     private val includesTraffic = patterns.map { rows ->
@@ -97,9 +99,13 @@ internal class TrackObstaclePatterns(
             encounterDistances[index] = Double.NaN
             obstacles[index].active = false
         }
-        if (section == 0L) return
+        if (section == 0L) {
+            sectionListener?.invoke(section, emptyList())
+            return
+        }
 
-        for (row in chooseRows(section)) {
+        val chosenRows = chooseRows(section)
+        for (row in chosenRows) {
             for (placement in row.obstacles) {
                 val z = worldZ(distance, row.distanceMeters, placement.type).toFloat()
                 val active = z >= firstVisibleZ(placement.type) && z <= EndlessTrack.RECYCLE_Z_METERS
@@ -108,6 +114,7 @@ internal class TrackObstaclePatterns(
                 slot++
             }
         }
+        sectionListener?.invoke(section, chosenRows)
     }
 
     private fun chooseRows(section: Long): List<ObstacleRow> {
