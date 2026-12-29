@@ -212,6 +212,20 @@ internal class ObstacleCollisionChecker(
         return true
     }
 
+    fun firstHit(
+        obstacles: List<ObstacleInstance>,
+        laneMovement: LaneMovement,
+        runnerMovement: RunnerMovement,
+    ): ObstacleInstance? {
+        for (index in obstacles.indices) {
+            val obstacle = obstacles[index]
+            if (checkHit(obstacle, laneMovement.currentX, runnerMovement.heightMeters, runnerMovement.collisionHeightMeters)) {
+                return obstacle
+            }
+        }
+        return null
+    }
+
     fun checkAll(
         obstacles: List<ObstacleInstance>,
         runnerX: Float,

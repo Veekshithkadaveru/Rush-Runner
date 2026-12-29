@@ -3,11 +3,23 @@ package com.example.rushrunner.gameplay
 import com.example.rushrunner.gameplay.RunnerMovement.Transition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ObstacleCollisionTest {
     private val checker = ObstacleCollisionChecker()
+
+    @Test
+    fun firstHitStopsBeforeMarkingAnotherOverlappingObstacle() {
+        val blocker = ObstacleInstance(id = 1, type = ObstacleType.BLOCKER)
+        val hurdle = ObstacleInstance(id = 2, type = ObstacleType.HURDLE)
+        val hit = checker.firstHit(listOf(blocker, hurdle), LaneMovement(), RunnerMovement())
+
+        assertSame(blocker, hit)
+        assertTrue(blocker.hitEmitted)
+        assertFalse(hurdle.hitEmitted)
+    }
 
     @Test
     fun blockerHitsCenterJumpAndSlideButEscapesOnAdjacentLanes() {

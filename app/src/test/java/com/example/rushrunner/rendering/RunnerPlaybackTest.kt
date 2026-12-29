@@ -14,7 +14,7 @@ class RunnerPlaybackTest {
     fun resolvesAllClipsByExactNameRegardlessOfOrder() {
         val names = listOf(
             "Idle", "run", "Backflip", "HeadphoneAdjust", "Victory", "Run", "Land", "LookAround", "Stretch", "Jump",
-            "Slide",
+            "Slide", "Hit",
         )
         val playback = RunnerPlayback(names.size, names::get, { 2f })
         val indexByClip = listOf(
@@ -28,6 +28,7 @@ class RunnerPlaybackTest {
             RunnerClip.JUMP to 9,
             RunnerClip.LAND to 6,
             RunnerClip.SLIDE to 10,
+            RunnerClip.HIT to 11,
         )
         for ((clip, index) in indexByClip) {
             playback.reset(clip)
@@ -351,6 +352,51 @@ class RunnerPlaybackTest {
         assertEquals(35_000_000L, playback.timeAt(0))
     }
 
+    @Test
+    fun trackHitIgnoresMovementTransitionsAndHoldsItsLastPoseUntilRetry() {
+        val playback = samplePlayback(defaultClip = RunnerClip.RUN)
+        playback.advanceTrack(20_000_000L, 0f, Transition.JUMP)
+        playback.startTrackHit()
+        assertEquals(RunnerClip.HIT, playback.activeClip)
+        assertFalse(playback.advanceTrackHit(1_000_000_000L))
+        val hitSample = playback.sampleIdAt(playback.sampleCount - 1)
+        assertEquals(MAX_FRAME_NANOS, playback.timeAt(playback.sampleCount - 1))
+
+        playback.paused = true
+        assertFalse(playback.advanceTrackHit(MAX_FRAME_NANOS))
+        assertEquals(MAX_FRAME_NANOS, playback.timeAt(playback.sampleCount - 1))
+        playback.paused = false
+        playback.startTrackHit()
+        playback.advanceTrack(MAX_FRAME_NANOS, 1f, Transition.LAND)
+        assertEquals(hitSample, playback.sampleIdAt(playback.sampleCount - 1))
+        assertEquals(MAX_FRAME_NANOS, playback.timeAt(playback.sampleCount - 1))
+
+        val duration = durationOf(RunnerClip.HIT)
+        var remaining = duration - MAX_FRAME_NANOS
+        while (remaining > 1L) {
+            val step = minOf(MAX_FRAME_NANOS, remaining - 1L)
+            assertFalse(playback.advanceTrackHit(step))
+            remaining -= step
+        }
+        assertTrue(playback.advanceTrackHit(1L))
+        assertTrue(playback.advanceTrackHit(MAX_FRAME_NANOS))
+        assertEquals(1, playback.sampleCount)
+        assertEquals(RunnerClip.HIT, playback.activeClip)
+        assertEquals(duration, playback.timeAt(0))
+
+        playback.reset(RunnerClip.RUN)
+        assertEquals(RunnerClip.RUN, playback.activeClip)
+        assertEquals(0L, playback.timeAt(0))
+    }
+
+    @Test
+    fun trackHitWithoutAnAssetClipSettlesImmediately() {
+        val playback = RunnerPlayback(1, { "Run" }, { 0.8f }, defaultClip = RunnerClip.RUN)
+        playback.startTrackHit()
+        assertTrue(playback.advanceTrackHit(0L))
+        assertEquals(RunnerClip.RUN, playback.activeClip)
+    }
+
     private fun samplePlayback(defaultClip: RunnerClip = RunnerClip.IDLE): RunnerPlayback {
         val clips = RunnerClip.entries
         return RunnerPlayback(clips.size, { clips[it].gltfName }, { durationSeconds[it] }, Random(37), defaultClip)
@@ -368,6 +414,6 @@ class RunnerPlaybackTest {
     }
 
     private companion object {
-        val durationSeconds = listOf(4.0f, 0.8f, 2.6f, 3.4f, 3.6f, 1.5f, 2.0f, 0.60f, 0.20f, 0.80f)
+        val durationSeconds = listOf(4.0f, 0.8f, 2.6f, 3.4f, 3.6f, 1.5f, 2.0f, 0.60f, 0.20f, 0.80f, 20f / 30f)
     }
 }

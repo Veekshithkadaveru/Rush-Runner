@@ -57,7 +57,10 @@ internal class TrackObstaclePatterns(
         latestTrafficSection = -TRAFFIC_SECTION_SPACING
         frontier = ObstacleReachability.start()
         encounterDistances.fill(Double.NaN)
-        for (index in obstacles.indices) obstacles[index].active = false
+        for (obstacle in obstacles) {
+            obstacle.active = false
+            obstacle.clearHit()
+        }
         recycle(track)
     }
 

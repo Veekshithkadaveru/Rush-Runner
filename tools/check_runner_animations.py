@@ -14,7 +14,7 @@ from check_victory import check_victory
 FPS = 30
 LOOP_CLIPS = ('Idle', 'Run')
 EXPECTED_CLIPS = ('Idle', 'Run', 'HeadphoneAdjust', 'LookAround', 'Stretch', 'Backflip', 'Victory',
-                  'Jump', 'Land', 'Slide')
+                  'Jump', 'Land', 'Slide', 'Hit')
 CHANNEL_SIZE = {'translation': 3, 'rotation': 4, 'scale': 3}
 
 
@@ -478,6 +478,25 @@ def check_slide(asset, clip, frame_count):
           f'right sole {1000 * min(right_sole):.1f} to {1000 * max(right_sole):.1f} mm at 120 Hz')
 
 
+def check_hit(asset, clip, frame_count):
+    times = [min(clip.duration, i / (4 * FPS)) for i in range(4 * frame_count + 1)]
+    poses = [asset.pose(clip, time) for time in times]
+    soles = asset.sole_heights(poses)
+    require(min(y for pair in soles for y in pair) >= -.008, 'Hit: a shoe sinks below the road')
+    ground_clearance = max(abs(right) for _, right in soles)
+    require(ground_clearance <= .012, 'Hit: the right sole loses contact')
+    require(all(abs(y) <= .012 for y in soles[-1]), 'Hit: the final stance leaves a shoe off the road')
+    compression = position(poses[0]['pelvis'])[1] - position(poses[-1]['pelvis'])[1]
+    require(compression >= .10, 'Hit: the braced pose is too close to the starting height')
+    run = asset.clips['Run']
+    check_handoff('Run to Hit', asset.pose(run, 11 / FPS), poses[0])
+    for time, pose in zip(times, poses):
+        if time >= 17 / FPS:
+            check_handoff('Hit final hold', pose, poses[-1])
+    print(f'  Pelvis drop {1000 * compression:.1f} mm | '
+          f'right sole within {1000 * ground_clearance:.1f} mm of the road at 120 Hz | held finish')
+
+
 def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
     check_rig(path, static, allow_animations=True)
     asset = RunnerAsset(path)
@@ -492,6 +511,7 @@ def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
         'Jump': (.60, .60),
         'Land': (.20, .20),
         'Slide': (.80, .80),
+        'Hit': (20 / FPS, 20 / FPS),
     }
     for clip in asset.clips.values():
         frame_count = round(clip.duration * FPS)
@@ -531,6 +551,8 @@ def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
             check_jump_land(asset, clip, frame_count)
         elif clip.name == 'Slide':
             check_slide(asset, clip, frame_count)
+        elif clip.name == 'Hit':
+            check_hit(asset, clip, frame_count)
     return asset
 
 

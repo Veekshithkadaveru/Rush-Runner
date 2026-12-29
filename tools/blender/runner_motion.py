@@ -191,6 +191,7 @@ from clip_backflip import (CLIP_FRAMES as BACKFLIP_FRAMES, CLIP_NAME as BACKFLIP
                            REVIEW_FRAMES as BACKFLIP_REVIEW, backflip)
 from clip_headphone_adjust import (CLIP_FRAMES as HEADPHONE_ADJUST_FRAMES, CLIP_NAME as HEADPHONE_ADJUST_NAME,
                                    REVIEW_FRAMES as HEADPHONE_ADJUST_REVIEW, headphone_adjust)
+from clip_hit import HIT_FRAMES, HIT_REVIEW, hit
 from clip_jump_land import JUMP_FRAMES, JUMP_REVIEW, LAND_FRAMES, LAND_REVIEW, jump, land
 from clip_look_around import (CLIP_FRAMES as LOOK_AROUND_FRAMES, CLIP_NAME as LOOK_AROUND_NAME,
                               REVIEW_FRAMES as LOOK_AROUND_REVIEW, look_around)
@@ -209,6 +210,7 @@ CLIPS.update({
     'Jump': (JUMP_FRAMES, jump),
     'Land': (LAND_FRAMES, land),
     'Slide': (SLIDE_FRAMES, slide),
+    'Hit': (HIT_FRAMES, hit),
 })
 REVIEW_BEATS.update({
     HEADPHONE_ADJUST_NAME: HEADPHONE_ADJUST_REVIEW,
@@ -219,4 +221,5 @@ REVIEW_BEATS.update({
     'Jump': JUMP_REVIEW,
     'Land': LAND_REVIEW,
     'Slide': SLIDE_REVIEW,
+    'Hit': HIT_REVIEW,
 })

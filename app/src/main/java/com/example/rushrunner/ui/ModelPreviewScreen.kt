@@ -16,11 +16,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,6 +33,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +44,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -51,6 +59,7 @@ import com.example.rushrunner.BuildConfig
 import com.example.rushrunner.R
 import com.example.rushrunner.gameplay.LaneDirection
 import com.example.rushrunner.gameplay.ObstacleType
+import com.example.rushrunner.gameplay.RunResult
 import com.example.rushrunner.gameplay.SwipeDetector
 import com.example.rushrunner.gameplay.SwipeDirection
 import com.example.rushrunner.rendering.ModelPreviewRenderer
@@ -62,6 +71,13 @@ private val PreviewNavy = Color(0xFF040916)
 private val PreviewText = Color(0xFFF3F6FC)
 private val SecondaryText = Color(0xFF9BAEC5)
 private val Accent = Color(0xFF89E7D7)
+
+private val RunResultSaver = listSaver<RunResult?, Any>(
+    save = { result -> result?.let { listOf(it.distanceMeters, it.obstacleType.name) }.orEmpty() },
+    restore = { (distance, obstacleName) ->
+        ObstacleType.entries.firstOrNull { it.name == obstacleName }?.let { RunResult(distance as Double, it) }
+    },
+)
 
 private enum class PreviewMode(val title: Int) {
     INSPECTION(R.string.runner_preview),
@@ -81,6 +97,10 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
     var debugBounds by rememberSaveable { mutableStateOf(false) }
     var hitCount by remember { mutableIntStateOf(0) }
     var lastHitType by remember { mutableStateOf<ObstacleType?>(null) }
+    var runResult by rememberSaveable(stateSaver = RunResultSaver) { mutableStateOf<RunResult?>(null) }
+    var hasLiveResult by remember { mutableStateOf(false) }
+    // A recreated activity can show the saved result before it needs a new track scene.
+    val showSavedResultOnly = runResult != null && !hasLiveResult
     val density = LocalDensity.current.density
     val swipeDetector = remember { SwipeDetector(density) }
     val surfaceRef = remember { SurfaceRef() }
@@ -106,7 +126,12 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
         requestedClip = it
         clipRequest++
     }
-    BackHandler(enabled = mode != PreviewMode.INSPECTION) { mode = PreviewMode.INSPECTION }
+    val changeMode: (PreviewMode) -> Unit = {
+        runResult = null
+        hasLiveResult = false
+        mode = it
+    }
+    BackHandler(enabled = mode != PreviewMode.INSPECTION) { changeMode(PreviewMode.INSPECTION) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -119,56 +144,66 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            PreviewHeader(mode, fps, compact = isLandscape) {
-                mode = if (mode == PreviewMode.INSPECTION) PreviewMode.COIN else PreviewMode.INSPECTION
+            PreviewHeader(mode, fps, compact = isLandscape, showFps = runResult == null) {
+                changeMode(if (mode == PreviewMode.INSPECTION) PreviewMode.COIN else PreviewMode.INSPECTION)
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                AndroidView(
-                    factory = { context ->
-                        PreviewSurfaceView(
-                            context, lifecycle, activeClip,
-                            onFpsChanged = { fps = it },
-                            onActiveClipChanged = { activeClip = it },
-                            onObstacleHitChanged = { count, type ->
-                                hitCount = count
-                                lastHitType = type
-                            },
-                        ).also { surfaceRef.view = it }
-                    },
-                    modifier = Modifier.matchParentSize(),
-                    onRelease = { surface ->
-                        if (surfaceRef.view === surface) surfaceRef.view = null
-                        surface.release()
-                    },
-                    update = { surface ->
-                        surfaceRef.view = surface
-                        when (mode) {
-                            PreviewMode.TRACK -> {
-                                surface.showRun()
-                                if (BuildConfig.DEBUG) {
-                                    surface.setDebugCollisionBoundsEnabled(debugBounds)
+                if (!showSavedResultOnly) {
+                    AndroidView(
+                        factory = { context ->
+                            PreviewSurfaceView(
+                                context, lifecycle, activeClip,
+                                onFpsChanged = { fps = it },
+                                onActiveClipChanged = { activeClip = it },
+                                onObstacleHitChanged = { count, type ->
+                                    hitCount = count
+                                    lastHitType = type
+                                    if (count > 0) swipeDetector.reset()
+                                },
+                                onRunEnded = { result ->
+                                    if (mode == PreviewMode.TRACK) {
+                                        swipeDetector.reset()
+                                        hasLiveResult = true
+                                        runResult = result
+                                    }
+                                },
+                            ).also { surfaceRef.view = it }
+                        },
+                        modifier = Modifier.matchParentSize(),
+                        onRelease = { surface ->
+                            if (surfaceRef.view === surface) surfaceRef.view = null
+                            surface.release()
+                        },
+                        update = { surface ->
+                            surfaceRef.view = surface
+                            when (mode) {
+                                PreviewMode.TRACK -> {
+                                    surface.showRun()
+                                    if (BuildConfig.DEBUG) {
+                                        surface.setDebugCollisionBoundsEnabled(debugBounds)
+                                    }
+                                }
+                                PreviewMode.INSPECTION -> {
+                                    if (BuildConfig.DEBUG) {
+                                        surface.setDebugCollisionBoundsEnabled(false)
+                                    }
+                                    surface.show(
+                                        PreviewModel.RIGGED_RUNNER, runnerYaw, requestedClip, clipRequest, PreviewSpeed.NORMAL,
+                                    )
+                                }
+                                PreviewMode.COIN -> {
+                                    if (BuildConfig.DEBUG) {
+                                        surface.setDebugCollisionBoundsEnabled(false)
+                                    }
+                                    surface.show(
+                                        PreviewModel.COIN, 0f, RunnerClip.IDLE, 0, PreviewSpeed.NORMAL,
+                                    )
                                 }
                             }
-                            PreviewMode.INSPECTION -> {
-                                if (BuildConfig.DEBUG) {
-                                    surface.setDebugCollisionBoundsEnabled(false)
-                                }
-                                surface.show(
-                                    PreviewModel.RIGGED_RUNNER, runnerYaw, requestedClip, clipRequest, PreviewSpeed.NORMAL,
-                                )
-                            }
-                            PreviewMode.COIN -> {
-                                if (BuildConfig.DEBUG) {
-                                    surface.setDebugCollisionBoundsEnabled(false)
-                                }
-                                surface.show(
-                                    PreviewModel.COIN, 0f, RunnerClip.IDLE, 0, PreviewSpeed.NORMAL,
-                                )
-                            }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
                 if (mode == PreviewMode.INSPECTION) {
                     Box(
                         Modifier
@@ -183,12 +218,12 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                                 detectTapGestures(onDoubleTap = { selectClip(RunnerClip.BACKFLIP) })
                             },
                     )
-                } else if (mode == PreviewMode.TRACK) {
+                } else if (mode == PreviewMode.TRACK && runResult == null) {
                     Box(
                         Modifier
                             .matchParentSize()
                             .pointerInteropFilter { event ->
-                                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                if (hitCount > 0 || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                     swipeDetector.reset()
                                     return@pointerInteropFilter false
                                 }
@@ -235,6 +270,23 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                             },
                     )
                 }
+
+                runResult?.let { result ->
+                    val alignment = when {
+                        showSavedResultOnly -> Alignment.Center
+                        isLandscape -> Alignment.BottomEnd
+                        else -> Alignment.BottomCenter
+                    }
+                    RunResultPanel(result, Modifier.align(alignment)) {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                            (showSavedResultOnly || surfaceRef.view?.retryRun() == true)
+                        ) {
+                            swipeDetector.reset()
+                            runResult = null
+                            hasLiveResult = false
+                        }
+                    }
+                }
             }
 
             if (mode == PreviewMode.INSPECTION) {
@@ -251,13 +303,13 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Button(
-                        onClick = { mode = PreviewMode.TRACK },
+                        onClick = { changeMode(PreviewMode.TRACK) },
                         colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
                     ) {
                         Text(stringResource(R.string.run_track))
                     }
                 }
-            } else if (mode == PreviewMode.TRACK) {
+            } else if (mode == PreviewMode.TRACK && !showSavedResultOnly) {
                 if (BuildConfig.DEBUG) {
                     val hitText = lastHitType?.let { type ->
                         stringResource(R.string.debug_hit_count_with_type, hitCount, stringResource(type.labelRes()))
@@ -269,11 +321,13 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = stringResource(R.string.track_controls_hint),
-                                color = SecondaryText,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            if (runResult == null) {
+                                Text(
+                                    text = stringResource(R.string.track_controls_hint),
+                                    color = SecondaryText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                             Text(
                                 text = hitText,
                                 modifier = Modifier.padding(top = 2.dp),
@@ -293,7 +347,7 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                             )
                         }
                     }
-                } else {
+                } else if (runResult == null) {
                     Text(
                         text = stringResource(R.string.track_controls_hint),
                         modifier = Modifier
@@ -311,10 +365,53 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
 }
 
 @Composable
+private fun RunResultPanel(result: RunResult, modifier: Modifier = Modifier, onRetry: () -> Unit) {
+    Surface(
+        modifier = modifier
+            .padding(horizontal = 24.dp, vertical = 12.dp)
+            .widthIn(max = 380.dp)
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        color = PreviewNavy.copy(alpha = 0.94f),
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Row(
+            Modifier.padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = stringResource(R.string.run_ended),
+                    modifier = Modifier.semantics { heading() },
+                    color = PreviewText,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = stringResource(
+                        R.string.run_result_summary,
+                        result.distanceMeters.toLong(),
+                        stringResource(result.obstacleType.labelRes()),
+                    ),
+                    color = SecondaryText,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Button(
+                onClick = onRetry,
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
+            ) {
+                Text(stringResource(R.string.retry_run))
+            }
+        }
+    }
+}
+
+@Composable
 private fun PreviewHeader(
     mode: PreviewMode,
     fps: Int?,
     compact: Boolean,
+    showFps: Boolean,
     onNavigate: () -> Unit,
 ) {
     Row(
@@ -334,14 +431,16 @@ private fun PreviewHeader(
                 color = PreviewText,
                 style = MaterialTheme.typography.headlineSmall,
             )
-            Text(
-                text = fps?.let { stringResource(R.string.fps_counter, it) }
-                    ?: stringResource(R.string.fps_pending),
-                modifier = Modifier.padding(top = 4.dp),
-                color = SecondaryText,
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.labelMedium,
-            )
+            if (showFps) {
+                Text(
+                    text = fps?.let { stringResource(R.string.fps_counter, it) }
+                        ?: stringResource(R.string.fps_pending),
+                    modifier = Modifier.padding(top = 4.dp),
+                    color = SecondaryText,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
         }
         if (mode == PreviewMode.TRACK || BuildConfig.DEBUG) {
             OutlinedButton(
@@ -371,9 +470,10 @@ private class PreviewSurfaceView(
     onFpsChanged: (Int?) -> Unit,
     onActiveClipChanged: (RunnerClip?) -> Unit,
     onObstacleHitChanged: (Int, ObstacleType?) -> Unit,
+    onRunEnded: (RunResult) -> Unit,
 ) : SurfaceView(context), DefaultLifecycleObserver {
     private val renderer = ModelPreviewRenderer(
-        this, initialClip, onFpsChanged, onActiveClipChanged, onObstacleHitChanged,
+        this, initialClip, onFpsChanged, onActiveClipChanged, onObstacleHitChanged, onRunEnded,
     )
 
     init {
@@ -390,6 +490,8 @@ private class PreviewSurfaceView(
         renderer.show(model, yaw, clip, clipRequest, speed)
 
     fun showRun() = renderer.showRun()
+
+    fun retryRun(): Boolean = renderer.retryRun()
 
     fun setDebugCollisionBoundsEnabled(enabled: Boolean) = renderer.setDebugCollisionBoundsEnabled(enabled)
 

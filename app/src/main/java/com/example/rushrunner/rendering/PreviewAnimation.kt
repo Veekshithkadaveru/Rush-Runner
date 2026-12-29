@@ -20,6 +20,7 @@ internal enum class RunnerClip(
     JUMP("Jump", looping = false),
     LAND("Land", looping = false),
     SLIDE("Slide", looping = false),
+    HIT("Hit", looping = false),
 }
 
 internal enum class PreviewSpeed(val multiplier: Double) {
@@ -133,7 +134,7 @@ internal class RunnerPlayback(
         transition: Transition = Transition.NONE,
         slideElapsedNanos: Long = -1L,
     ) {
-        if (paused) return
+        if (paused || activeClip == RunnerClip.HIT) return
 
         when (transition) {
             Transition.NONE -> Unit
@@ -165,6 +166,23 @@ internal class RunnerPlayback(
                 clipDurationNanos = durations[RunnerClip.SLIDE.ordinal],
             )
         }
+    }
+
+    fun startTrackHit() {
+        if (activeClip == RunnerClip.HIT || !isAvailable(RunnerClip.HIT)) return
+        pendingClip = null
+        if (sampleCount == MAX_BLEND_SAMPLES) {
+            reset(RunnerClip.HIT)
+        } else {
+            startClip(RunnerClip.HIT, blendNanos = HIT_BLEND_NANOS)
+        }
+    }
+
+    /** Run the impact on its own clock and keep its final pose for the result screen. */
+    fun advanceTrackHit(elapsedNanos: Long): Boolean {
+        if (activeClip != RunnerClip.HIT) return true
+        if (!paused) advanceSamples(elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS))
+        return timeAt(sampleCount - 1) == durations[RunnerClip.HIT.ordinal]
     }
 
     /**
@@ -297,6 +315,7 @@ internal class RunnerPlayback(
         const val STANDARD_BLEND_NANOS = 270_000_000L
         const val INTERRUPT_BLEND_NANOS = 200_000_000L
         const val TAKEOFF_BLEND_NANOS = 80_000_000L
+        const val HIT_BLEND_NANOS = 80_000_000L
         const val RUN_CONTACT_NANOS = 366_666_667L
         const val IDLE_INTERVAL_NANOS = 5_000_000_000L
         const val SLIDE_ENTRY_REAL_NANOS = 150_000_000L

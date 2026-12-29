@@ -78,6 +78,7 @@ class RunnerAssetInstrumentedTest {
         assertEquals("Jump duration", 0.60f, durations["Jump"] ?: -1f, 0.002f)
         assertEquals("Land duration", 0.20f, durations["Land"] ?: -1f, 0.002f)
         assertEquals("Slide duration", 0.80f, durations["Slide"] ?: -1f, 0.002f)
+        assertEquals("Hit duration", 20f / 30f, durations["Hit"] ?: -1f, 0.002f)
         for (index in 0 until animator.animationCount) {
             val duration = animator.getAnimationDuration(index)
             animator.applyAnimation(index, 0f)
@@ -142,7 +143,7 @@ class RunnerAssetInstrumentedTest {
         val restRoot = transforms.getTransform(root, FloatArray(16))
         val matrix = FloatArray(16)
 
-        for (clip in listOf("Jump", "Land", "Slide")) {
+        for (clip in listOf("Jump", "Land", "Slide", "Hit")) {
             val index = indices.getValue(clip)
             val duration = animator.getAnimationDuration(index)
             for (sample in 0..60) {
