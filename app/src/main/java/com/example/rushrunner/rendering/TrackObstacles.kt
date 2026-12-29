@@ -18,14 +18,14 @@ internal class TrackObstacles(
     assets: AssetManager,
     private val assetLoader: AssetLoader,
     resourceLoader: ResourceLoader,
-    obstacles: List<ObstacleInstance>,
+    poolSize: (ObstacleType) -> Int,
 ) : AutoCloseable {
     private val transforms = engine.transformManager
-    private val types = ObstacleType.entries.toTypedArray()
+    private val types = ObstacleType.entries
     private val loadedAssets = ArrayList<FilamentAsset>(types.size)
     private val rootsByType = Array(types.size) { IntArray(0) }
     private val renderablesByType = Array(types.size) { IntArray(0) }
-    private val activeByType = Array(types.size) { BooleanArray(0) }
+    private val activeCounts = IntArray(types.size)
     private val usedCounts = IntArray(types.size)
     private val placementMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private var visible = false
@@ -37,13 +37,11 @@ internal class TrackObstacles(
             val seenRenderables = HashSet<Int>()
             for (type in types) {
                 val typeOrdinal = type.ordinal
-                var count = 0
-                for (index in obstacles.indices) {
-                    if (obstacles[index].type == type) count++
-                }
-                val poolSize = maxOf(1, count)
+                val count = poolSize(type)
+                require(count >= 0) { "Negative pool size for $type: $count" }
+                if (count == 0) continue
                 val path = "models/obstacles/${type.assetName}.glb"
-                val instances = arrayOfNulls<FilamentInstance>(poolSize)
+                val instances = arrayOfNulls<FilamentInstance>(count)
                 val buffer = assets.open(path).use { ByteBuffer.wrap(it.readBytes()) }
                 val asset = checkNotNull(assetLoader.createInstancedAsset(buffer, instances)) {
                     "Could not load $path"
@@ -51,8 +49,8 @@ internal class TrackObstacles(
                 loadedAssets.add(asset)
                 resourceLoader.loadResources(asset)
 
-                val roots = IntArray(poolSize)
-                val renderables = IntArray(poolSize)
+                val roots = IntArray(count)
+                val renderables = IntArray(count)
                 for (index in instances.indices) {
                     val instance = checkNotNull(instances[index]) {
                         "Missing instance $index of $path"
@@ -71,10 +69,8 @@ internal class TrackObstacles(
                 }
                 rootsByType[typeOrdinal] = roots
                 renderablesByType[typeOrdinal] = renderables
-                activeByType[typeOrdinal] = BooleanArray(poolSize)
                 asset.releaseSourceData()
             }
-            update(obstacles)
         } catch (failure: Throwable) {
             close()
             throw failure
@@ -85,9 +81,8 @@ internal class TrackObstacles(
         if (closed || visible) return
         for (typeOrdinal in renderablesByType.indices) {
             val renderables = renderablesByType[typeOrdinal]
-            val active = activeByType[typeOrdinal]
-            for (slot in renderables.indices) {
-                if (active[slot]) scene.addEntity(renderables[slot])
+            for (slot in 0 until activeCounts[typeOrdinal]) {
+                scene.addEntity(renderables[slot])
             }
         }
         visible = true
@@ -97,9 +92,8 @@ internal class TrackObstacles(
         if (!visible) return
         for (typeOrdinal in renderablesByType.indices) {
             val renderables = renderablesByType[typeOrdinal]
-            val active = activeByType[typeOrdinal]
-            for (slot in renderables.indices) {
-                if (active[slot]) scene.removeEntity(renderables[slot])
+            for (slot in 0 until activeCounts[typeOrdinal]) {
+                scene.removeEntity(renderables[slot])
             }
         }
         visible = false
@@ -112,6 +106,7 @@ internal class TrackObstacles(
         try {
             for (index in obstacles.indices) {
                 val obstacle = obstacles[index]
+                if (!obstacle.active) continue
                 val typeOrdinal = obstacle.type.ordinal
                 val slot = usedCounts[typeOrdinal]
                 val roots = rootsByType[typeOrdinal]
@@ -119,34 +114,25 @@ internal class TrackObstacles(
                     "Not enough pooled instances for ${obstacle.type}: need ${slot + 1}, have ${roots.size}"
                 }
                 usedCounts[typeOrdinal] = slot + 1
-                if (obstacle.active) {
-                    placementMatrix[12] = obstacle.laneX
-                    placementMatrix[13] = 0f
-                    placementMatrix[14] = obstacle.z
-                    transforms.setTransform(transforms.getInstance(roots[slot]), placementMatrix)
-                    setSlotActive(typeOrdinal, slot, true)
-                } else {
-                    setSlotActive(typeOrdinal, slot, false)
-                }
-            }
-            for (typeOrdinal in rootsByType.indices) {
-                val roots = rootsByType[typeOrdinal]
-                for (slot in usedCounts[typeOrdinal] until roots.size) {
-                    setSlotActive(typeOrdinal, slot, false)
-                }
+                placementMatrix[12] = obstacle.laneX
+                placementMatrix[14] = obstacle.z
+                transforms.setTransform(transforms.getInstance(roots[slot]), placementMatrix)
             }
         } finally {
             transforms.commitLocalTransformTransaction()
         }
-    }
 
-    private fun setSlotActive(typeOrdinal: Int, slot: Int, active: Boolean) {
-        val flags = activeByType[typeOrdinal]
-        if (flags[slot] == active) return
-        flags[slot] = active
-        if (!visible) return
-        val entity = renderablesByType[typeOrdinal][slot]
-        if (active) scene.addEntity(entity) else scene.removeEntity(entity)
+        // Each type occupies a prefix of its pool. Only the changed tail enters or leaves the scene.
+        for (typeOrdinal in renderablesByType.indices) {
+            val previous = activeCounts[typeOrdinal]
+            val current = usedCounts[typeOrdinal]
+            if (visible) {
+                val renderables = renderablesByType[typeOrdinal]
+                for (slot in previous until current) scene.addEntity(renderables[slot])
+                for (slot in current until previous) scene.removeEntity(renderables[slot])
+            }
+            activeCounts[typeOrdinal] = current
+        }
     }
 
     override fun close() {

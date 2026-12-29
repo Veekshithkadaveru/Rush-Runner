@@ -95,9 +95,10 @@ internal class RunnerMovement {
         const val SLIDE_RECOVERY_DURATION_NANOS = 200_000_000L
         const val SLIDE_DURATION_NANOS = SLIDE_LOW_DURATION_NANOS + SLIDE_RECOVERY_DURATION_NANOS
 
-        private const val MAX_FRAME_NANOS = 50_000_000L
+        const val MAX_FRAME_NANOS = 50_000_000L
+        const val SLIDE_COLLISION_HEIGHT_METERS = 1.20f
+
         private const val RECOVERY_START_NANOS = SLIDE_LOW_DURATION_NANOS
-        private const val SLIDE_COLLISION_HEIGHT_METERS = 1.20f
         private const val UPRIGHT_COLLISION_HEIGHT_METERS = 1.85f
     }
 }

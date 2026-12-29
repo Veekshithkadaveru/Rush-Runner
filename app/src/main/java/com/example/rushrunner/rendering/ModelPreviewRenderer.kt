@@ -11,9 +11,9 @@ import com.example.rushrunner.gameplay.EndlessTrack
 import com.example.rushrunner.gameplay.LaneDirection
 import com.example.rushrunner.gameplay.LaneMovement
 import com.example.rushrunner.gameplay.ObstacleCollisionChecker
-import com.example.rushrunner.gameplay.ObstacleShowcase
 import com.example.rushrunner.gameplay.ObstacleType
 import com.example.rushrunner.gameplay.RunnerMovement
+import com.example.rushrunner.gameplay.TrackObstaclePatterns
 import com.google.android.filament.Box
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
@@ -80,7 +80,7 @@ internal class ModelPreviewRenderer(
     private val track = EndlessTrack()
     private val laneMovement = LaneMovement()
     private val runnerMovement = RunnerMovement()
-    private val obstacleShowcase = ObstacleShowcase()
+    private val obstaclePatterns = TrackObstaclePatterns()
     private val collisionChecker = ObstacleCollisionChecker()
     private val runnerBounds = Aabb()
     private val hitCallback: (ObstacleType, Int, Float) -> Unit = ::onObstacleHit
@@ -220,18 +220,19 @@ internal class ModelPreviewRenderer(
             trackCity = it
         }
         val obstacles = trackObstacles ?: TrackObstacles(
-            engine, scene, assets, assetLoader, resourceLoader, obstacleShowcase.obstacles,
+            engine, scene, assets, assetLoader, resourceLoader, obstaclePatterns::poolSize,
         ).also {
             trackObstacles = it
         }
         showModel(PreviewModel.RIGGED_RUNNER)
+        track.reset()
         laneMovement.reset()
         runnerMovement.reset()
-        obstacleShowcase.reset()
+        obstaclePatterns.reset(track)
         resetObstacleHitState()
         road.update(track)
         city.update(track)
-        obstacles.update(obstacleShowcase.obstacles)
+        obstacles.update(obstaclePatterns.obstacles)
         road.show()
         city.show()
         obstacles.show()
@@ -594,7 +595,6 @@ internal class ModelPreviewRenderer(
             return
         }
 
-        val previousDistance = if (running) track.distanceMeters else 0.0
         val elapsedNanos = if (running) {
             track.advanceFrame(frameTimeNanos)
         } else {
@@ -605,12 +605,10 @@ internal class ModelPreviewRenderer(
         val runner = currentRunnerAnimation
         if (running) {
             advanceTrackRunner(elapsedNanos)
-            val deltaZ = (track.distanceMeters - previousDistance).toFloat()
-            val elapsedSeconds = (elapsedNanos / NANOS_PER_SECOND).toFloat()
-            obstacleShowcase.advance(deltaZ, elapsedSeconds)
+            obstaclePatterns.advance(track)
             if (elapsedNanos > 0L) {
                 val hits = collisionChecker.checkAll(
-                    obstacles = obstacleShowcase.obstacles,
+                    obstacles = obstaclePatterns.obstacles,
                     laneMovement = laneMovement,
                     runnerMovement = runnerMovement,
                     onHit = hitCallback,
@@ -623,7 +621,8 @@ internal class ModelPreviewRenderer(
             if (runnerHitFlashNanos > 0L) {
                 runnerHitFlashNanos = (runnerHitFlashNanos - elapsedNanos).coerceAtLeast(0L)
             }
-            obstacleShowcase.recyclePassed()
+            // Resolve the sweep before recycling the section and assigning new placements.
+            obstaclePatterns.recycle(track)
         } else {
             runner?.playback?.advance(elapsedNanos)
         }
@@ -634,7 +633,7 @@ internal class ModelPreviewRenderer(
             if (running) {
                 trackRoad?.update(track)
                 trackCity?.update(track)
-                trackObstacles?.update(obstacleShowcase.obstacles)
+                trackObstacles?.update(obstaclePatterns.obstacles)
                 if (debugBoundsEnabled) updateDebugOverlay()
                 positionRunner(180f)
                 updateChaseCamera()
@@ -656,7 +655,7 @@ internal class ModelPreviewRenderer(
 
     private fun ensureCollisionDebugOverlay(): CollisionDebugOverlay =
         collisionDebugOverlay ?: CollisionDebugOverlay(
-            engine, scene, materials, obstacleShowcase.obstacles.size,
+            engine, scene, materials, obstaclePatterns.obstacles.size,
         ).also {
             collisionDebugOverlay = it
         }
@@ -669,7 +668,7 @@ internal class ModelPreviewRenderer(
             collisionHeightMeters = runnerMovement.collisionHeightMeters,
             out = runnerBounds,
         )
-        overlay.update(runnerBounds, runnerHitFlashNanos > 0L, obstacleShowcase.obstacles)
+        overlay.update(runnerBounds, runnerHitFlashNanos > 0L, obstaclePatterns.obstacles)
     }
 
     private fun onObstacleHit(type: ObstacleType, @Suppress("UNUSED_PARAMETER") id: Int, @Suppress("UNUSED_PARAMETER") z: Float) {

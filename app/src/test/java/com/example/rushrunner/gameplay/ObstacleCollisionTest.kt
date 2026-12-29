@@ -261,70 +261,20 @@ class ObstacleCollisionTest {
     }
 
     @Test
-    fun showcaseUsesAllThreeLanesIncludesMovingCarsAndAvoidsOverlaps() {
-        val showcase = ObstacleShowcase()
-        assertEquals(6, showcase.obstacles.size)
-        val lanes = showcase.obstacles.map { it.lane }.toSet()
-        assertEquals(setOf(LaneMovement.MIN_LANE, LaneMovement.CENTER_LANE, LaneMovement.MAX_LANE), lanes)
-        val hurdleLanes = showcase.obstacles.filter { it.type == ObstacleType.HURDLE }.map { it.lane }.toSet()
-        assertTrue(LaneMovement.MIN_LANE in hurdleLanes && LaneMovement.MAX_LANE in hurdleLanes)
-        assertTrue(showcase.obstacles.any { it.type == ObstacleType.CAR_SEDAN })
-        assertTrue(showcase.obstacles.any { it.type == ObstacleType.CAR_SUV })
+    fun placingARecycledSlotClearsItsSweepAndRearmsTheNextPlacement() {
+        val obstacle = ObstacleInstance(id = 3, type = ObstacleType.BLOCKER, z = -5f)
+        obstacle.advanceTo(5f)
+        assertTrue(checker.checkHit(obstacle, 0f, 0f, UPRIGHT_HEIGHT))
 
-        val sedanBefore = showcase.obstacles.first { it.type == ObstacleType.CAR_SEDAN }.z
-        val hurdleBefore = showcase.obstacles.first { it.type == ObstacleType.HURDLE }.z
-        showcase.advance(deltaZ = 10f, elapsedSeconds = 1f)
-        val sedanAfter = showcase.obstacles.first { it.type == ObstacleType.CAR_SEDAN }.z
-        val hurdleAfter = showcase.obstacles.first { it.type == ObstacleType.HURDLE }.z
-        assertEquals(18f, sedanAfter - sedanBefore, 0.001f)
-        assertEquals(10f, hurdleAfter - hurdleBefore, 0.001f)
+        obstacle.place(ObstacleType.HURDLE, lane = -1, z = -25f)
+        assertEquals(-25f, obstacle.previousZ, 0f)
+        assertEquals(-25f, obstacle.z, 0f)
+        assertEquals(3, obstacle.id)
+        assertFalse(obstacle.hitEmitted)
+        assertFalse(checker.checkHit(obstacle, -3f, 0f, UPRIGHT_HEIGHT))
 
-        // Simulate 120 s in 100 ms steps: verify zero same-lane overlaps on screen and clean bounds.
-        showcase.reset()
-        repeat(1_200) {
-            showcase.advance(deltaZ = 1.0f, elapsedSeconds = 0.1f)
-            showcase.recyclePassed()
-            for (i in showcase.obstacles.indices) {
-                val a = showcase.obstacles[i]
-                assertTrue("z=${a.z} out of range", a.z <= ObstacleShowcase.RECYCLE_Z_METERS)
-                for (j in i + 1 until showcase.obstacles.size) {
-                    val b = showcase.obstacles[j]
-                    if (a.lane != b.lane) continue
-                    if (a.z < -95f || b.z < -95f) continue
-                    val dist = kotlin.math.abs(a.z - b.z)
-                    val minDist = a.type.halfDepthMeters + b.type.halfDepthMeters
-                    assertTrue(
-                        "Same-lane overlap between ${a.type}@${a.z} and ${b.type}@${b.z} in lane ${a.lane}",
-                        dist >= minDist,
-                    )
-                }
-            }
-        }
-    }
-
-    @Test
-    fun showcaseAdvancesChecksBeforeRecycleAndWrapsLargeStepsCleanly() {
-        val showcase = ObstacleShowcase()
-        // Giant step sweeps all six obstacles across z = 0 (-92 -> 8.1 wraps too).
-        showcase.advance(100.1f)
-        val hits = checker.checkAll(showcase.obstacles, LaneMovement.CENTER_LANE * LaneMovement.LANE_WIDTH_METERS, 0f, UPRIGHT_HEIGHT) { _, _, _ -> }
-        // Only center-lane items (overhead bar + SUV) hit the center runner.
-        assertEquals(2, hits)
-
-        showcase.recyclePassed()
-        for (obstacle in showcase.obstacles) {
-            assertTrue("Expected z <= 8 but got ${obstacle.z}", obstacle.z <= ObstacleShowcase.RECYCLE_Z_METERS)
-            assertEquals(obstacle.z, obstacle.previousZ, 0f)
-            assertFalse(obstacle.hitEmitted)
-            assertTrue(obstacle.active)
-        }
-
-        showcase.advance(10_000f)
-        showcase.recyclePassed()
-        for (obstacle in showcase.obstacles) {
-            assertTrue("Expected z <= 8 but got ${obstacle.z}", obstacle.z <= ObstacleShowcase.RECYCLE_Z_METERS)
-            assertFalse(obstacle.hitEmitted)
-        }
+        obstacle.advanceTo(5f)
+        assertTrue(checker.checkHit(obstacle, -3f, 0f, UPRIGHT_HEIGHT))
     }
 
     @Test
@@ -359,7 +309,7 @@ class ObstacleCollisionTest {
     }
 
     @Test
-    fun ignoresInactiveObstaclesNonPositiveDeltaNonFiniteInputsAndResetsShowcase() {
+    fun ignoresInactiveObstaclesNonPositiveDeltaAndNonFiniteInputs() {
         val obstacle = ObstacleInstance(id = 0, type = ObstacleType.BLOCKER, lane = 0, z = 0f)
         obstacle.active = false
         assertFalse(checker.checkHit(obstacle, 0f, 0f, UPRIGHT_HEIGHT))
@@ -391,29 +341,6 @@ class ObstacleCollisionTest {
         assertFalse(checker.checkHit(obstacle, 0f, 0f, 0f))
         assertFalse(checker.checkHit(obstacle, 0f, 0f, -1f))
         assertFalse(obstacle.hitEmitted)
-
-        val showcase = ObstacleShowcase()
-        showcase.advance(52f)
-        assertEquals(1, checker.checkAll(showcase.obstacles, 0f, 0f, UPRIGHT_HEIGHT) { _, _, _ -> })
-        showcase.obstacles[2].place(ObstacleType.HURDLE, lane = 1, z = -3f, active = false)
-
-        showcase.reset()
-        assertEquals(ObstacleType.HURDLE, showcase.obstacles[0].type)
-        assertEquals(LaneMovement.MIN_LANE, showcase.obstacles[0].lane)
-        assertEquals(-24f, showcase.obstacles[0].z, 0f)
-        assertEquals(ObstacleType.CAR_SEDAN, showcase.obstacles[1].type)
-        assertEquals(LaneMovement.MAX_LANE, showcase.obstacles[1].lane)
-        assertEquals(ObstacleType.OVERHEAD_BAR, showcase.obstacles[2].type)
-        assertEquals(LaneMovement.CENTER_LANE, showcase.obstacles[2].lane)
-        assertEquals(-50f, showcase.obstacles[2].z, 0f)
-        assertEquals(ObstacleType.BLOCKER, showcase.obstacles[3].type)
-        assertEquals(ObstacleType.HURDLE, showcase.obstacles[4].type)
-        assertEquals(ObstacleType.CAR_SUV, showcase.obstacles[5].type)
-        for (item in showcase.obstacles) {
-            assertEquals(item.z, item.previousZ, 0f)
-            assertTrue(item.active)
-            assertFalse(item.hitEmitted)
-        }
     }
 
     @Test

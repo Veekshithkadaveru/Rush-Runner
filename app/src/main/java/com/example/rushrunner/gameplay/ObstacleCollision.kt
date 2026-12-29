@@ -1,7 +1,5 @@
 package com.example.rushrunner.gameplay
 
-import kotlin.math.ceil
-
 internal enum class ObstacleType(
     val assetName: String,
     val halfWidthMeters: Float,
@@ -116,17 +114,12 @@ internal class ObstacleInstance(
     }
 
     fun advanceBy(deltaZ: Float) {
-        if (!deltaZ.isFinite() || deltaZ <= 0f) {
-            previousZ = z
-            return
-        }
-        val nextZ = z + deltaZ
-        if (!nextZ.isFinite()) {
-            previousZ = z
-            return
-        }
+        advanceTo(if (deltaZ > 0f) z + deltaZ else z)
+    }
+
+    fun advanceTo(nextZ: Float) {
         previousZ = z
-        z = nextZ
+        if (nextZ.isFinite()) z = nextZ
     }
 
     fun writeBounds(out: Aabb, swept: Boolean = false) {
@@ -253,143 +246,5 @@ internal class ObstacleCollisionChecker(
     companion object {
         const val RUNNER_HALF_WIDTH_METERS = 0.35f
         const val RUNNER_HALF_DEPTH_METERS = 0.25f
-    }
-}
-
-internal class ObstacleShowcase {
-    private var recycleLaneCursor = 0
-
-    val obstacles: List<ObstacleInstance> = listOf(
-        ObstacleInstance(
-            id = 0,
-            type = ObstacleType.HURDLE,
-            lane = LaneMovement.MIN_LANE,
-            z = -24f,
-        ),
-        ObstacleInstance(
-            id = 1,
-            type = ObstacleType.CAR_SEDAN,
-            lane = LaneMovement.MAX_LANE,
-            z = -46f,
-        ),
-        ObstacleInstance(
-            id = 2,
-            type = ObstacleType.OVERHEAD_BAR,
-            lane = LaneMovement.CENTER_LANE,
-            z = -50f,
-        ),
-        ObstacleInstance(
-            id = 3,
-            type = ObstacleType.BLOCKER,
-            lane = LaneMovement.MIN_LANE,
-            z = -72f,
-        ),
-        ObstacleInstance(
-            id = 4,
-            type = ObstacleType.HURDLE,
-            lane = LaneMovement.MAX_LANE,
-            z = -84f,
-        ),
-        ObstacleInstance(
-            id = 5,
-            type = ObstacleType.CAR_SUV,
-            lane = LaneMovement.CENTER_LANE,
-            z = -92f,
-        ),
-    )
-
-    /**
-     * Advances all obstacles and moving oncoming vehicles.
-     * Call collision checks before [recyclePassed].
-     */
-    fun advance(deltaZ: Float, elapsedSeconds: Float = 0f) {
-        val dt = if (elapsedSeconds.isFinite() && elapsedSeconds > 0f) elapsedSeconds else 0f
-        for (index in obstacles.indices) {
-            val obstacle = obstacles[index]
-            val ownDeltaZ = obstacle.type.oncomingSpeedMetersPerSecond * dt
-            obstacle.advanceBy(deltaZ + ownDeltaZ)
-        }
-    }
-
-    /**
-     * Wraps passed obstacles back behind the horizon into (-100 m, 8 m], rotating across all
-     * three lanes and picking a lane/Z free of same-lane overlaps with oncoming traffic.
-     */
-    fun recyclePassed() {
-        val recycleZ = RECYCLE_Z_METERS.toDouble()
-        val loopLength = LOOP_LENGTH_METERS.toDouble()
-        for (index in obstacles.indices) {
-            val obstacle = obstacles[index]
-            val currentZ = obstacle.z.toDouble()
-            if (currentZ > recycleZ) {
-                val excess = currentZ - recycleZ
-                val wraps = ceil(excess / loopLength)
-                var wrappedZ = (currentZ - wraps * loopLength).toFloat()
-                if (wrappedZ > RECYCLE_Z_METERS) {
-                    wrappedZ -= LOOP_LENGTH_METERS
-                }
-                val startLaneIndex = recycleLaneCursor % LaneMovement.LANE_COUNT
-                recycleLaneCursor++
-                var chosenLane = LANES[startLaneIndex]
-                var chosenZ = wrappedZ
-                var placed = false
-                for (attempt in 0..5) {
-                    val candidateZ = wrappedZ - attempt * NUDGE_BACK_METERS
-                    for (offset in 0 until LaneMovement.LANE_COUNT) {
-                        val lane = LANES[(startLaneIndex + offset) % LaneMovement.LANE_COUNT]
-                        if (isLaneClearForApproach(obstacle, lane, candidateZ)) {
-                            chosenLane = lane
-                            chosenZ = candidateZ
-                            placed = true
-                            break
-                        }
-                    }
-                    if (placed) break
-                }
-                obstacle.place(obstacle.type, chosenLane, chosenZ)
-            }
-        }
-    }
-
-    private fun isLaneClearForApproach(candidate: ObstacleInstance, lane: Int, candidateZ: Float): Boolean {
-        val v1 = TRACK_SPEED_MPS + candidate.type.oncomingSpeedMetersPerSecond.toDouble()
-        val arrival1 = (RECYCLE_Z_METERS - candidateZ) / v1
-        for (index in obstacles.indices) {
-            val other = obstacles[index]
-            if (other === candidate || !other.active || other.lane != lane) continue
-            val v2 = TRACK_SPEED_MPS + other.type.oncomingSpeedMetersPerSecond.toDouble()
-            val arrival2 = (RECYCLE_Z_METERS - other.z) / v2
-            val maxTime = maxOf(0.0, minOf(arrival1, arrival2))
-            val dz0 = candidateZ.toDouble() - other.z.toDouble()
-            val dv = v1 - v2
-            val tClosest = if (dv == 0.0) 0.0 else (-dz0 / dv).coerceIn(0.0, maxTime)
-            val separation = kotlin.math.abs(dz0 + dv * tClosest)
-            val minClearance = candidate.type.halfDepthMeters + other.type.halfDepthMeters + SAME_LANE_CLEARANCE_METERS
-            if (separation < minClearance) return false
-        }
-        return true
-    }
-
-    fun reset() {
-        recycleLaneCursor = 0
-        obstacles[0].place(ObstacleType.HURDLE, LaneMovement.MIN_LANE, -24f)
-        obstacles[1].place(ObstacleType.CAR_SEDAN, LaneMovement.MAX_LANE, -46f)
-        obstacles[2].place(ObstacleType.OVERHEAD_BAR, LaneMovement.CENTER_LANE, -50f)
-        obstacles[3].place(ObstacleType.BLOCKER, LaneMovement.MIN_LANE, -72f)
-        obstacles[4].place(ObstacleType.HURDLE, LaneMovement.MAX_LANE, -84f)
-        obstacles[5].place(ObstacleType.CAR_SUV, LaneMovement.CENTER_LANE, -92f)
-    }
-
-    companion object {
-        const val LOOP_LENGTH_METERS = 108f
-        const val RECYCLE_Z_METERS = 8f
-        private const val TRACK_SPEED_MPS = 10.0
-        private const val SAME_LANE_CLEARANCE_METERS = 6.0
-        private const val NUDGE_BACK_METERS = 16f
-        private val LANES = intArrayOf(
-            LaneMovement.MIN_LANE,
-            LaneMovement.CENTER_LANE,
-            LaneMovement.MAX_LANE,
-        )
     }
 }

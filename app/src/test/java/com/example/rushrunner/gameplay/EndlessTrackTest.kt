@@ -66,5 +66,21 @@ class EndlessTrackTest {
         assertEquals(0.9, track.distanceMeters, 0.0)
     }
 
+    @Test
+    fun restartingTrackResetsDistanceRoadSlotsAndFrameClock() {
+        val track = EndlessTrack()
+        val initialPositions = positionsOf(track)
+        track.advance(4_500_000_000L)
+        track.advanceFrame(5_000_000_000L)
+
+        track.reset()
+
+        assertEquals(0L, track.sectionLengthsTravelled)
+        assertEquals(0.0, track.distanceMeters, 0.0)
+        assertEquals(initialPositions, positionsOf(track))
+        assertEquals(0L, track.advanceFrame(6_000_000_000L))
+        assertEquals(0.0, track.distanceMeters, 0.0)
+    }
+
     private fun positionsOf(track: EndlessTrack) = List(EndlessTrack.SECTION_COUNT, track::sectionZ)
 }

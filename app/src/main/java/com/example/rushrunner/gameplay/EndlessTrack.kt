@@ -27,6 +27,12 @@ internal class EndlessTrack {
         hasFrameTime = false
     }
 
+    fun reset() {
+        sectionLengthsTravelled = 0L
+        progressNanos = 0L
+        resetFrameClock()
+    }
+
     fun advanceFrame(frameTimeNanos: Long): Long {
         val elapsedNanos = if (hasFrameTime) {
             (frameTimeNanos - lastFrameNanos).coerceIn(0L, MAX_FRAME_NANOS)
@@ -54,8 +60,8 @@ internal class EndlessTrack {
         const val SECTION_COUNT = 6
         const val SECTION_LENGTH_METERS = 30f
 
-        private const val RECYCLE_Z_METERS = 8f
-        private const val SPEED_METERS_PER_SECOND = 10L
+        const val RECYCLE_Z_METERS = 8f
+        const val SPEED_METERS_PER_SECOND = 10L
         private const val NANOS_PER_METER = 1_000_000_000L / SPEED_METERS_PER_SECOND
         private const val SECTION_DURATION_NANOS = SECTION_LENGTH_METERS.toLong() * NANOS_PER_METER
         private const val MAX_FRAME_NANOS = 50_000_000L
