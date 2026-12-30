@@ -7,10 +7,12 @@ import android.view.SurfaceView
 import androidx.annotation.MainThread
 import com.example.rushrunner.BuildConfig
 import com.example.rushrunner.gameplay.Aabb
+import com.example.rushrunner.gameplay.BestDistanceTracker
 import com.example.rushrunner.gameplay.LaneDirection
 import com.example.rushrunner.gameplay.ObstacleType
 import com.example.rushrunner.gameplay.RunResult
 import com.example.rushrunner.gameplay.TrackRun
+import com.example.rushrunner.storage.SharedPreferencesDistanceRecordStore
 import com.google.android.filament.Box
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
@@ -54,6 +56,9 @@ internal class ModelPreviewRenderer(
     private val onFpsChanged: (Int?) -> Unit,
     private val onActiveClipChanged: (RunnerClip?) -> Unit,
     private val onObstacleHitChanged: (Int, ObstacleType?) -> Unit = { _, _ -> },
+    private val onDistanceChanged: (Long) -> Unit = {},
+    private val onBestDistanceChanged: (Long) -> Unit = {},
+    private val onCoinCountChanged: (Int) -> Unit = {},
     private val onRunEnded: (RunResult) -> Unit = {},
 ) : AutoCloseable {
     private val choreographer = Choreographer.getInstance()
@@ -75,7 +80,9 @@ internal class ModelPreviewRenderer(
     private val resourceLoader = ResourceLoader(engine)
     private val displayHelper = DisplayHelper(surfaceView.context)
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
-    private val trackRun = TrackRun()
+    private val trackRun = TrackRun(
+        recordStore = SharedPreferencesDistanceRecordStore(surfaceView.context),
+    )
     private val runnerBounds = Aabb()
     private val trackFog = View.FogOptions().apply {
         distance = 33f
@@ -96,6 +103,7 @@ internal class ModelPreviewRenderer(
     private var trackRoad: TrackRoad? = null
     private var trackCity: TrackCity? = null
     private var trackObstacles: TrackObstacles? = null
+    private var trackCoins: TrackCoins? = null
     private var collisionDebugOverlay: CollisionDebugOverlay? = null
     private var trackAnimation: RunnerPosePlayer? = null
     private var showingTrack = false
@@ -103,6 +111,9 @@ internal class ModelPreviewRenderer(
     private var resultReady = false
     private var debugBoundsEnabled = false
     private var reportedHit: ObstacleType? = null
+    private var reportedDistanceMeters = -1L
+    private var reportedBestDistanceMeters = -1L
+    private var reportedCoinCount = 0
     private var selectedClipRequest = -1
     private var reportedActiveClip = initialRunnerClip
     private var appliedYaw = Float.NaN
@@ -178,11 +189,13 @@ internal class ModelPreviewRenderer(
             val next = showModel(model)
             if (showingTrack) {
                 collisionDebugOverlay?.hide()
+                trackCoins?.hide()
                 trackObstacles?.hide()
                 trackCity?.hide()
                 trackRoad?.hide()
                 setTrackEnvironment(false)
                 reportObstacleHit(null)
+                reportCoinCount(0)
             }
             if (newPreviewModel) {
                 val startClip = if (previewModel == null) initialRunnerClip ?: RunnerClip.IDLE else RunnerClip.IDLE
@@ -217,12 +230,18 @@ internal class ModelPreviewRenderer(
         ).also {
             trackObstacles = it
         }
+        val coins = trackCoins ?: TrackCoins(
+            engine, scene, assets, assetLoader, resourceLoader, trackRun.coinPoolSize(),
+        ).also {
+            trackCoins = it
+        }
         showModel(PreviewModel.RIGGED_RUNNER)
         setTrackEnvironment(true)
         resetRun()
         road.show()
         city.show()
         obstacles.show()
+        coins.show()
     }
 
     fun retryRun(): Boolean {
@@ -233,8 +252,12 @@ internal class ModelPreviewRenderer(
 
     private fun resetRun() {
         trackRun.reset()
+        trackCoins?.reset()
         resultReady = false
         reportObstacleHit(null)
+        reportDistance(0L)
+        reportBestDistance(trackRun.bestDistanceMeters)
+        reportCoinCount(0)
         cameraX = 0f
         appliedCameraX = Float.NaN
         if (debugBoundsEnabled) {
@@ -299,6 +322,7 @@ internal class ModelPreviewRenderer(
 
         visibleModel?.let { scene.removeEntities(it.entities) }
         collisionDebugOverlay?.close()
+        trackCoins?.close()
         trackObstacles?.close()
         trackCity?.close()
         trackRoad?.close()
@@ -635,6 +659,7 @@ internal class ModelPreviewRenderer(
         if (trackRun.result != null) return playback?.advanceTrackHit(elapsedNanos) != false
 
         val trackStep = trackRun.advanceFrame(frameTimeNanos)
+        trackCoins?.advance(trackStep)
         val runnerMovement = trackRun.runnerMovement
         playback?.advanceTrack(
             runnerMovement.poseStepNanos,
@@ -647,9 +672,14 @@ internal class ModelPreviewRenderer(
             val alpha = 1.0 - exp(-CAMERA_FOLLOW_RATE * trackStep / NANOS_PER_SECOND)
             cameraX += ((targetCameraX - cameraX) * alpha).toFloat()
         }
+        reportDistance(trackRun.wholeDistanceMeters)
+        reportCoinCount(trackRun.coinCount)
         trackTransformsDirty = true
 
         val result = trackRun.result ?: return false
+        reportDistance(BestDistanceTracker.wholeMetersOf(result.distanceMeters))
+        reportBestDistance(result.bestDistanceMeters)
+        reportCoinCount(result.coinsCollected)
         reportObstacleHit(result.obstacleType)
         playback?.startTrackHit()
         return playback?.advanceTrackHit(0L) != false
@@ -659,6 +689,7 @@ internal class ModelPreviewRenderer(
         trackRoad?.update(trackRun.track)
         trackCity?.update(trackRun.track)
         trackObstacles?.update(trackRun.obstacles)
+        trackCoins?.update(trackRun.coins)
         if (debugBoundsEnabled) updateDebugOverlay()
         positionRunner(180f)
         updateChaseCamera()
@@ -682,6 +713,24 @@ internal class ModelPreviewRenderer(
         if (reportedHit == type) return
         reportedHit = type
         onObstacleHitChanged(if (type == null) 0 else 1, type)
+    }
+
+    private fun reportCoinCount(count: Int) {
+        if (reportedCoinCount == count) return
+        reportedCoinCount = count
+        onCoinCountChanged(count)
+    }
+
+    private fun reportDistance(wholeMeters: Long) {
+        if (reportedDistanceMeters == wholeMeters) return
+        reportedDistanceMeters = wholeMeters
+        onDistanceChanged(wholeMeters)
+    }
+
+    private fun reportBestDistance(wholeMeters: Long) {
+        if (reportedBestDistanceMeters == wholeMeters) return
+        reportedBestDistanceMeters = wholeMeters
+        onBestDistanceChanged(wholeMeters)
     }
 
     private fun updateFps(frameTimeNanos: Long, submitted: Boolean) {

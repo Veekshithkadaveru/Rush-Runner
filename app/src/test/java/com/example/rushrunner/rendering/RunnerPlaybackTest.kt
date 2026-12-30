@@ -311,13 +311,19 @@ class RunnerPlaybackTest {
 
         repeat(12) { advance(50_000_000L) }
         assertEquals(RunnerClip.SLIDE, playback.activeClip)
-        // Extended slide keeps the character low well past the old 600 ms mark.
+        // Tuned slide keeps the character low through 800 ms, past the 600 ms clip low end.
         assertEquals(1.20f, movement.collisionHeightMeters, 0f)
         assertTrue(playback.timeAt(0) < 600_000_000L)
 
-        repeat(10) { advance(50_000_000L) }
+        repeat(3) { advance(50_000_000L) }
+        advance(49_999_999L)
         assertEquals(RunnerClip.SLIDE, playback.activeClip)
         val clipLowEnd = (durationOf(RunnerClip.SLIDE) * 3L) / 4L
+        assertEquals(1.20f, movement.collisionHeightMeters, 0f)
+        assertTrue(playback.timeAt(0) <= clipLowEnd)
+
+        advance(1L)
+        assertEquals(RunnerClip.SLIDE, playback.activeClip)
         assertEquals(clipLowEnd, playback.timeAt(0))
         assertEquals(1.85f, movement.collisionHeightMeters, 0f)
 
@@ -326,10 +332,10 @@ class RunnerPlaybackTest {
         assertEquals(clipLowEnd, playback.timeAt(0))
         playback.paused = false
         advance(0L)
-        repeat(3) { advance(50_000_000L) }
+        repeat(2) { advance(50_000_000L) }
         advance(30_000_000L)
         assertEquals(RunnerClip.SLIDE, playback.activeClip)
-        assertEquals(780_000_000.0, playback.timeAt(0).toDouble(), 20.0)
+        assertEquals(773_333_333.0, playback.timeAt(0).toDouble(), 20.0)
 
         advance(27_000_000L)
         assertEquals(RunnerClip.RUN, playback.activeClip)

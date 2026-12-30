@@ -7,8 +7,16 @@
     <string name="run_track">Run track</string>
     <string name="drag_and_double_tap_hint">Drag to rotate · Double-tap to backflip</string>
     <string name="track_controls_hint">Swipe left or right to switch lanes · Up to jump · Down to slide</string>
+    <string name="distance_hud_value">%1$d m</string>
+    <string name="best_distance_hud">Best %1$d m</string>
+    <string name="distance_hud_description">%1$d metres travelled</string>
+    <string name="distance_hud_with_best_description">%1$d metres travelled, best %2$d metres</string>
+    <string name="coin_hud_count">⚡ %1$d</string>
+    <string name="coin_hud_description">%1$d lightning coins collected</string>
     <string name="run_ended">Run ended</string>
-    <string name="run_result_summary">%1$d m · %2$s</string>
+    <string name="run_result_summary">%1$d m · ⚡ %2$d · %3$s</string>
+    <string name="run_result_best">Best %1$d m</string>
+    <string name="run_result_new_best">New best · %1$d m</string>
     <string name="retry_run">Retry</string>
     <string name="fps_counter">%1$d submitted FPS</string>
     <string name="fps_pending">— submitted FPS</string>

@@ -17,6 +17,10 @@ internal class TrackObstaclePatterns(
     private val seed: Long = DEFAULT_SEED,
     private val patterns: List<List<ObstaclePatternRow>> = AUTHORED_PATTERNS,
 ) {
+    internal var sectionListener: ((section: Long, rows: List<ObstacleRow>) -> Unit)? = null
+    internal var trackSpeedMetersPerSecond: Double = EndlessTrack.SPEED_METERS_PER_SECOND.toDouble()
+    internal var reachabilitySpeedProvider: (sectionEndDistance: Double) -> Double = { trackSpeedMetersPerSecond }
+
     private val random = Random(seed)
     private val candidateOrder = IntArray(patterns.size)
     private val includesTraffic = patterns.map { rows ->
@@ -38,11 +42,14 @@ internal class TrackObstaclePatterns(
             ObstacleInstance(id, BLOCKER).also { it.active = false }
         }
 
-    // These distances also identify occupied slots after their collider leaves the visible road.
+    // Track exact positions for oncoming cars in Double so stepped and variable-speed runs stay precise.
     private val encounterDistances = DoubleArray(obstacles.size) { Double.NaN }
+    private val oncomingWorldZ = DoubleArray(obstacles.size) { Double.NaN }
     private var newestSection = -1L
     private var latestTrafficSection = -TRAFFIC_SECTION_SPACING
     private var frontier = ObstacleReachability.start()
+    private var lastAdvanceDistance = 0.0
+    private var hasSeenVariableSpeed = false
 
     init {
         require(patterns.all { rows ->
@@ -56,7 +63,10 @@ internal class TrackObstaclePatterns(
         newestSection = -1L
         latestTrafficSection = -TRAFFIC_SECTION_SPACING
         frontier = ObstacleReachability.start()
+        lastAdvanceDistance = track.distanceMeters
+        hasSeenVariableSpeed = false
         encounterDistances.fill(Double.NaN)
+        oncomingWorldZ.fill(Double.NaN)
         for (obstacle in obstacles) {
             obstacle.active = false
             obstacle.clearHit()
@@ -67,12 +77,31 @@ internal class TrackObstaclePatterns(
     /** Advances the old placements before the frame's swept collision checks. */
     fun advance(track: EndlessTrack) {
         val distance = track.distanceMeters
+        val speed = track.speedMetersPerSecond
+        if (speed != EndlessTrack.SPEED_METERS_PER_SECOND.toDouble()) {
+            hasSeenVariableSpeed = true
+        }
+        val deltaDistance = (distance - lastAdvanceDistance).coerceAtLeast(0.0)
+        val elapsedSeconds = if (speed > 0.0) deltaDistance / speed else 0.0
+        lastAdvanceDistance = distance
         for (index in obstacles.indices) {
             val encounter = encounterDistances[index]
             val obstacle = obstacles[index]
             if (encounter.isNaN() || obstacle.z > EndlessTrack.RECYCLE_Z_METERS) continue
 
-            obstacle.advanceTo(worldZ(distance, encounter, obstacle.type).toFloat())
+            val nextZ = if (obstacle.type.oncomingSpeedMetersPerSecond > 0f) {
+                if (!hasSeenVariableSpeed) {
+                    worldZ(distance, encounter, obstacle.type, speed)
+                } else {
+                    val accumulated = oncomingWorldZ[index] + deltaDistance +
+                        obstacle.type.oncomingSpeedMetersPerSecond * elapsedSeconds
+                    oncomingWorldZ[index] = accumulated
+                    accumulated
+                }
+            } else {
+                distance - encounter
+            }
+            obstacle.advanceTo(nextZ.toFloat())
             if (obstacle.z >= firstVisibleZ(obstacle.type)) obstacle.active = true
         }
     }
@@ -95,19 +124,27 @@ internal class TrackObstaclePatterns(
         var slot = sectionSlot * slotsPerSection
         for (index in slot until slot + slotsPerSection) {
             encounterDistances[index] = Double.NaN
+            oncomingWorldZ[index] = Double.NaN
             obstacles[index].active = false
         }
-        if (section == 0L) return
+        if (section == 0L) {
+            sectionListener?.invoke(section, emptyList())
+            return
+        }
 
-        for (row in chooseRows(section)) {
+        val chosenRows = chooseRows(section)
+        for (row in chosenRows) {
             for (placement in row.obstacles) {
-                val z = worldZ(distance, row.distanceMeters, placement.type).toFloat()
+                val exactZ = worldZ(distance, row.distanceMeters, placement.type, trackSpeedMetersPerSecond)
+                val z = exactZ.toFloat()
                 val active = z >= firstVisibleZ(placement.type) && z <= EndlessTrack.RECYCLE_Z_METERS
                 encounterDistances[slot] = row.distanceMeters
+                oncomingWorldZ[slot] = exactZ
                 obstacles[slot].place(placement.type, placement.lane, z, active = active)
                 slot++
             }
         }
+        sectionListener?.invoke(section, chosenRows)
     }
 
     private fun chooseRows(section: Long): List<ObstacleRow> {
@@ -121,6 +158,8 @@ internal class TrackObstaclePatterns(
         }
 
         val sectionStartDistance = section * EndlessTrack.SECTION_LENGTH_METERS.toDouble()
+        val sectionEndDistance = sectionStartDistance + EndlessTrack.SECTION_LENGTH_METERS.toDouble()
+        val reachabilitySpeed = maxOf(trackSpeedMetersPerSecond, reachabilitySpeedProvider(sectionEndDistance))
         // Use the scheduled recycle distance so the same seed agrees after multi-section updates.
         val spawnDistance = (section - EndlessTrack.SECTION_COUNT + 1)
             .coerceAtLeast(0L) * EndlessTrack.SECTION_LENGTH_METERS.toDouble()
@@ -132,9 +171,9 @@ internal class TrackObstaclePatterns(
                 val encounter = sectionStartDistance + row.offsetMeters - EndlessTrack.RECYCLE_Z_METERS
                 ObstacleRow(encounter, row.obstacles)
             }
-            val next = ObstacleReachability.extend(frontier, rows, TRACK_SPEED_METERS_PER_SECOND)
+            val next = ObstacleReachability.extend(frontier, rows, reachabilitySpeed)
                 ?: continue
-            if (!keepsTrafficClear(rows, spawnDistance)) continue
+            if (!keepsTrafficClear(rows, spawnDistance, reachabilitySpeed)) continue
             frontier = next
             if (hasTraffic) latestTrafficSection = section
             return rows
@@ -143,7 +182,11 @@ internal class TrackObstaclePatterns(
         return emptyList()
     }
 
-    private fun keepsTrafficClear(rows: List<ObstacleRow>, spawnDistance: Double): Boolean {
+    private fun keepsTrafficClear(
+        rows: List<ObstacleRow>,
+        spawnDistance: Double,
+        speedMetersPerSecond: Double,
+    ): Boolean {
         for (rowIndex in rows.indices) {
             val row = rows[rowIndex]
             for (placement in row.obstacles) {
@@ -152,7 +195,7 @@ internal class TrackObstaclePatterns(
                     if (encounter.isNaN()) continue
                     val other = obstacles[index]
                     if (placement.lane == other.lane &&
-                        conflicts(placement.type, row.distanceMeters, other.type, encounter, spawnDistance)
+                        conflicts(placement.type, row.distanceMeters, other.type, encounter, spawnDistance, speedMetersPerSecond)
                     ) return false
                 }
                 for (earlierIndex in 0 until rowIndex) {
@@ -161,7 +204,7 @@ internal class TrackObstaclePatterns(
                         if (placement.lane == other.lane &&
                             conflicts(
                                 placement.type, row.distanceMeters,
-                                other.type, earlierRow.distanceMeters, spawnDistance,
+                                other.type, earlierRow.distanceMeters, spawnDistance, speedMetersPerSecond,
                             )
                         ) return false
                     }
@@ -177,11 +220,12 @@ internal class TrackObstaclePatterns(
         otherType: ObstacleType,
         otherEncounter: Double,
         spawnDistance: Double,
+        speedMetersPerSecond: Double,
     ): Boolean {
         if (type.oncomingSpeedMetersPerSecond == 0f && otherType.oncomingSpeedMetersPerSecond == 0f) return false
 
-        val rate = approachRate(type)
-        val otherRate = approachRate(otherType)
+        val rate = approachRate(type, speedMetersPerSecond)
+        val otherRate = approachRate(otherType, speedMetersPerSecond)
         val firstVisible = maxOf(
             spawnDistance,
             encounter + firstVisibleZ(type) / rate,
@@ -232,11 +276,15 @@ internal class TrackObstaclePatterns(
                 type?.let { PatternObstacle(index + LaneMovement.MIN_LANE, it) }
             })
 
-        private fun approachRate(type: ObstacleType): Double =
-            1.0 + type.oncomingSpeedMetersPerSecond / TRACK_SPEED_METERS_PER_SECOND
+        private fun approachRate(type: ObstacleType, speedMetersPerSecond: Double): Double =
+            1.0 + type.oncomingSpeedMetersPerSecond / speedMetersPerSecond
 
-        private fun worldZ(distance: Double, encounter: Double, type: ObstacleType): Double =
-            (distance - encounter) * approachRate(type)
+        private fun worldZ(
+            distance: Double,
+            encounter: Double,
+            type: ObstacleType,
+            speedMetersPerSecond: Double,
+        ): Double = (distance - encounter) * approachRate(type, speedMetersPerSecond)
 
         private fun firstVisibleZ(type: ObstacleType): Float =
             if (type.oncomingSpeedMetersPerSecond > 0f) ONCOMING_FIRST_VISIBLE_Z else Float.NEGATIVE_INFINITY

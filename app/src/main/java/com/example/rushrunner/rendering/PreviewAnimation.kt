@@ -186,8 +186,9 @@ internal class RunnerPlayback(
     }
 
     /**
-     * Stretches the 0.60 s low-slide section of the Slide clip smoothly across the extended
-     * [RunnerMovement.SLIDE_LOW_DURATION_NANOS] hold while preserving crisp entry/gather/recovery.
+     * Maps the 0.60 s low-slide and 0.20 s recovery sections of the Slide clip across
+     * [RunnerMovement.SLIDE_LOW_DURATION_NANOS] and [RunnerMovement.SLIDE_RECOVERY_DURATION_NANOS]
+     * while preserving crisp entry/gather/recovery pacing.
      */
     private fun mapSlideClipTime(slideElapsedNanos: Long, clipDurationNanos: Long): Long {
         val lowEnd = RunnerMovement.SLIDE_LOW_DURATION_NANOS
@@ -318,8 +319,8 @@ internal class RunnerPlayback(
         const val HIT_BLEND_NANOS = 80_000_000L
         const val RUN_CONTACT_NANOS = 366_666_667L
         const val IDLE_INTERVAL_NANOS = 5_000_000_000L
-        const val SLIDE_ENTRY_REAL_NANOS = 150_000_000L
-        const val SLIDE_GATHER_REAL_NANOS = 150_000_000L
+        const val SLIDE_ENTRY_REAL_NANOS = 110_000_000L
+        const val SLIDE_GATHER_REAL_NANOS = 110_000_000L
         const val SLIDE_ENTRY_CLIP_FRACTION = 0.28
         const val SLIDE_GATHER_CLIP_FRACTION = 0.75
     }
