@@ -4,6 +4,9 @@ import android.content.Context
 import android.view.MotionEvent
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -51,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalContext
@@ -71,7 +75,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.example.rushrunner.BuildConfig
 import com.example.rushrunner.R
+import com.example.rushrunner.feedback.AndroidFeedbackSink
 import com.example.rushrunner.gameplay.BestDistanceTracker
+import com.example.rushrunner.gameplay.FeedbackDispatcher
+import com.example.rushrunner.gameplay.FeedbackSettingsTracker
 import com.example.rushrunner.gameplay.GameFlowController
 import com.example.rushrunner.gameplay.GameFlowEvent
 import com.example.rushrunner.gameplay.GameScreen
@@ -85,12 +92,14 @@ import com.example.rushrunner.rendering.PreviewModel
 import com.example.rushrunner.rendering.PreviewSpeed
 import com.example.rushrunner.rendering.RunnerClip
 import com.example.rushrunner.storage.SharedPreferencesDistanceRecordStore
+import com.example.rushrunner.storage.SharedPreferencesFeedbackSettingsStore
 
 private val PreviewNavy = Color(0xFF040916)
 private val PreviewText = Color(0xFFF3F6FC)
 private val SecondaryText = Color(0xFF9BAEC5)
 private val Accent = Color(0xFF89E7D7)
 private val CoinGold = Color(0xFFFFCC39)
+private val ImpactFlash = Color(0xFFFF5A3D)
 
 private val RunResultSaver = listSaver<RunResult?, Any>(
     save = { result ->
@@ -119,6 +128,21 @@ internal fun ModelPreviewScreen(
 ) {
     val context = LocalContext.current
     val recordStore = remember(context) { SharedPreferencesDistanceRecordStore(context) }
+    val feedbackSettingsTracker = remember(context) {
+        FeedbackSettingsTracker(SharedPreferencesFeedbackSettingsStore(context))
+    }
+    val feedbackSink = remember(context) { AndroidFeedbackSink(context) }
+    val feedbackDispatcher = remember(feedbackSettingsTracker, feedbackSink) {
+        FeedbackDispatcher(feedbackSettingsTracker, feedbackSink)
+    }
+    var soundEnabled by remember { mutableStateOf(feedbackSettingsTracker.soundEnabled) }
+    var vibrationEnabled by remember { mutableStateOf(feedbackSettingsTracker.vibrationEnabled) }
+    var jumpPulseTick by remember { mutableIntStateOf(0) }
+    var pickupPulseTick by remember { mutableIntStateOf(0) }
+    var impactFlashTick by remember { mutableIntStateOf(0) }
+    val jumpPulse = remember { Animatable(0f) }
+    val pickupPulse = remember { Animatable(0f) }
+    val impactFlash = remember { Animatable(0f) }
     var runResult by rememberSaveable(stateSaver = RunResultSaver) { mutableStateOf<RunResult?>(null) }
     var savedScreenName by rememberSaveable { mutableStateOf(GameScreen.START.name) }
     val flow = remember {
@@ -167,6 +191,7 @@ internal fun ModelPreviewScreen(
     }
     val resetRunUiState: () -> Unit = {
         swipeDetector.reset()
+        feedbackDispatcher.resetRun()
         distanceMeters = 0L
         coinCount = 0
         hitCount = 0
@@ -175,8 +200,38 @@ internal fun ModelPreviewScreen(
         hasLiveResult = false
         bestDistanceMeters = recordStore.readBestDistanceMeters()
     }
+    val toggleSound: () -> Unit = {
+        val next = !soundEnabled
+        feedbackSettingsTracker.setSoundEnabled(next)
+        soundEnabled = next
+    }
+    val toggleVibration: () -> Unit = {
+        val next = !vibrationEnabled
+        feedbackSettingsTracker.setVibrationEnabled(next)
+        vibrationEnabled = next
+    }
 
-    LaunchedEffect(hasWindowFocus) {
+    LaunchedEffect(jumpPulseTick) {
+        if (jumpPulseTick == 0) return@LaunchedEffect
+        jumpPulse.snapTo(1f)
+        jumpPulse.animateTo(0f, animationSpec = tween(durationMillis = 180))
+    }
+    LaunchedEffect(pickupPulseTick) {
+        if (pickupPulseTick == 0) return@LaunchedEffect
+        pickupPulse.snapTo(1f)
+        pickupPulse.animateTo(0f, animationSpec = tween(durationMillis = 200))
+    }
+    LaunchedEffect(impactFlashTick) {
+        if (impactFlashTick == 0) return@LaunchedEffect
+        impactFlash.snapTo(1f)
+        impactFlash.animateTo(0f, animationSpec = tween(durationMillis = 280))
+    }
+
+    LaunchedEffect(screen, hasWindowFocus) {
+        val canEmit = screen == GameScreen.PLAYING &&
+            hasWindowFocus &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        feedbackDispatcher.setSuspended(!canEmit)
         if (!hasWindowFocus && flow.screen == GameScreen.PLAYING) {
             swipeDetector.reset()
             surfaceRef.view?.setGameplayPaused(true)
@@ -184,20 +239,29 @@ internal fun ModelPreviewScreen(
         }
     }
 
-    DisposableEffect(lifecycle, swipeDetector) {
+    DisposableEffect(lifecycle, swipeDetector, feedbackDispatcher) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                swipeDetector.reset()
-                if (flow.screen == GameScreen.PLAYING) {
-                    surfaceRef.view?.setGameplayPaused(true)
-                    dispatchFlow(GameFlowEvent.LIFECYCLE_PAUSED)
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    swipeDetector.reset()
+                    feedbackDispatcher.setSuspended(true)
+                    if (flow.screen == GameScreen.PLAYING) {
+                        surfaceRef.view?.setGameplayPaused(true)
+                        dispatchFlow(GameFlowEvent.LIFECYCLE_PAUSED)
+                    }
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    val canEmit = flow.screen == GameScreen.PLAYING && hasWindowFocus
+                    feedbackDispatcher.setSuspended(!canEmit)
+                }
+                else -> Unit
             }
         }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
             swipeDetector.reset()
+            feedbackDispatcher.release()
         }
     }
 
@@ -267,7 +331,25 @@ internal fun ModelPreviewScreen(
                                 },
                                 onDistanceChanged = { meters -> distanceMeters = meters },
                                 onBestDistanceChanged = { best -> bestDistanceMeters = best },
-                                onCoinCountChanged = { count -> coinCount = count },
+                                onCoinCountChanged = { count ->
+                                    if (count > coinCount && flow.screen == GameScreen.PLAYING) {
+                                        pickupPulseTick++
+                                        feedbackDispatcher.emitPickup(System.nanoTime())
+                                    }
+                                    coinCount = count
+                                },
+                                onJumpTriggered = {
+                                    if (flow.screen == GameScreen.PLAYING) {
+                                        jumpPulseTick++
+                                        feedbackDispatcher.emitJump(System.nanoTime())
+                                    }
+                                },
+                                onImpactTriggered = {
+                                    if (flow.screen == GameScreen.PLAYING) {
+                                        impactFlashTick++
+                                        feedbackDispatcher.emitImpact()
+                                    }
+                                },
                                 onRunEnded = { result ->
                                     if (flow.screen == GameScreen.PLAYING) {
                                         swipeDetector.reset()
@@ -408,15 +490,20 @@ internal fun ModelPreviewScreen(
                             DistanceHudBadge(
                                 distanceMeters = distanceMeters,
                                 bestDistanceMeters = bestDistanceMeters,
+                                pulse = jumpPulse.value,
                             )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                CoinHudBadge(count = coinCount)
+                                CoinHudBadge(
+                                    count = coinCount,
+                                    pulse = pickupPulse.value,
+                                )
                                 PauseHudButton(
                                     onClick = {
                                         swipeDetector.reset()
+                                        feedbackDispatcher.setSuspended(true)
                                         surfaceRef.view?.setGameplayPaused(true)
                                         dispatchFlow(GameFlowEvent.PAUSE)
                                     },
@@ -427,11 +514,16 @@ internal fun ModelPreviewScreen(
                     GameScreen.START -> {
                         StartMenuOverlay(
                             bestDistanceMeters = bestDistanceMeters,
+                            soundEnabled = soundEnabled,
+                            vibrationEnabled = vibrationEnabled,
                             compact = isLandscape,
                             showDebugPreview = BuildConfig.DEBUG,
+                            onToggleSound = toggleSound,
+                            onToggleVibration = toggleVibration,
                             onPlay = {
                                 if (canResumeNow() && surfaceRef.view?.startNewRun() == true) {
                                     resetRunUiState()
+                                    feedbackDispatcher.setSuspended(false)
                                     dispatchFlow(GameFlowEvent.PLAY)
                                 }
                             },
@@ -444,17 +536,23 @@ internal fun ModelPreviewScreen(
                         PauseMenuOverlay(
                             distanceMeters = distanceMeters,
                             coinCount = coinCount,
+                            soundEnabled = soundEnabled,
+                            vibrationEnabled = vibrationEnabled,
                             compact = isLandscape,
+                            onToggleSound = toggleSound,
+                            onToggleVibration = toggleVibration,
                             onResume = {
                                 if (canResumeNow()) {
                                     swipeDetector.reset()
                                     surfaceRef.view?.setGameplayPaused(false)
+                                    feedbackDispatcher.setSuspended(false)
                                     dispatchFlow(GameFlowEvent.RESUME)
                                 }
                             },
                             onRestart = {
                                 if (canResumeNow() && surfaceRef.view?.startNewRun() == true) {
                                     resetRunUiState()
+                                    feedbackDispatcher.setSuspended(false)
                                     dispatchFlow(GameFlowEvent.RESTART)
                                 }
                             },
@@ -481,6 +579,7 @@ internal fun ModelPreviewScreen(
                                             (showSavedResultOnly || surfaceRef.view?.retryRun() == true)
                                         ) {
                                             resetRunUiState()
+                                            feedbackDispatcher.setSuspended(false)
                                             dispatchFlow(GameFlowEvent.RETRY)
                                         }
                                     },
@@ -490,6 +589,21 @@ internal fun ModelPreviewScreen(
                         }
                     }
                     GameScreen.DEBUG_COIN_DEMO -> Unit
+                }
+
+                if (jumpPulse.value > 0f && screen == GameScreen.PLAYING) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Accent.copy(alpha = jumpPulse.value * 0.08f)),
+                    )
+                }
+                if (impactFlash.value > 0f && (screen == GameScreen.PLAYING || screen == GameScreen.RESULTS)) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(ImpactFlash.copy(alpha = impactFlash.value * 0.26f)),
+                    )
                 }
             }
 
@@ -542,8 +656,12 @@ internal fun ModelPreviewScreen(
 @Composable
 private fun StartMenuOverlay(
     bestDistanceMeters: Long,
+    soundEnabled: Boolean,
+    vibrationEnabled: Boolean,
     compact: Boolean,
     showDebugPreview: Boolean,
+    onToggleSound: () -> Unit,
+    onToggleVibration: () -> Unit,
     onPlay: () -> Unit,
     onOpenDebugPreview: () -> Unit,
 ) {
@@ -591,7 +709,14 @@ private fun StartMenuOverlay(
                 GestureGuideRow(stringResource(R.string.gesture_guide_lanes))
                 GestureGuideRow(stringResource(R.string.gesture_guide_jump))
                 GestureGuideRow(stringResource(R.string.gesture_guide_slide))
-                Spacer(Modifier.height(if (compact) 12.dp else 20.dp))
+                Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
+                FeedbackSettingsRow(
+                    soundEnabled = soundEnabled,
+                    vibrationEnabled = vibrationEnabled,
+                    onToggleSound = onToggleSound,
+                    onToggleVibration = onToggleVibration,
+                )
+                Spacer(Modifier.height(if (compact) 12.dp else 18.dp))
                 Button(
                     onClick = onPlay,
                     modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),
@@ -635,7 +760,11 @@ private fun GestureGuideRow(text: String) {
 private fun PauseMenuOverlay(
     distanceMeters: Long,
     coinCount: Int,
+    soundEnabled: Boolean,
+    vibrationEnabled: Boolean,
     compact: Boolean,
+    onToggleSound: () -> Unit,
+    onToggleVibration: () -> Unit,
     onResume: () -> Unit,
     onRestart: () -> Unit,
     onMenu: () -> Unit,
@@ -674,7 +803,14 @@ private fun PauseMenuOverlay(
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Spacer(Modifier.height(if (compact) 12.dp else 18.dp))
+                Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+                FeedbackSettingsRow(
+                    soundEnabled = soundEnabled,
+                    vibrationEnabled = vibrationEnabled,
+                    onToggleSound = onToggleSound,
+                    onToggleVibration = onToggleVibration,
+                )
+                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
                 Button(
                     onClick = onResume,
                     modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),
@@ -731,9 +867,53 @@ private fun PauseHudButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun FeedbackSettingsRow(
+    soundEnabled: Boolean,
+    vibrationEnabled: Boolean,
+    onToggleSound: () -> Unit,
+    onToggleVibration: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(
+            onClick = onToggleSound,
+            modifier = Modifier.weight(1f).sizeIn(minHeight = 40.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            border = BorderStroke(1.dp, if (soundEnabled) Accent.copy(alpha = 0.7f) else SecondaryText.copy(alpha = 0.4f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = if (soundEnabled) Accent else SecondaryText),
+        ) {
+            Text(
+                text = stringResource(if (soundEnabled) R.string.sound_on else R.string.sound_off),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+        OutlinedButton(
+            onClick = onToggleVibration,
+            modifier = Modifier.weight(1f).sizeIn(minHeight = 40.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            border = BorderStroke(
+                1.dp,
+                if (vibrationEnabled) Accent.copy(alpha = 0.7f) else SecondaryText.copy(alpha = 0.4f),
+            ),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = if (vibrationEnabled) Accent else SecondaryText,
+            ),
+        ) {
+            Text(
+                text = stringResource(if (vibrationEnabled) R.string.vibration_on else R.string.vibration_off),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+    }
+}
+
+@Composable
 private fun DistanceHudBadge(
     distanceMeters: Long,
     bestDistanceMeters: Long,
+    pulse: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val description = if (bestDistanceMeters > 0L) {
@@ -742,10 +922,17 @@ private fun DistanceHudBadge(
         stringResource(R.string.distance_hud_description, distanceMeters)
     }
     Surface(
-        modifier = modifier.semantics {
-            contentDescription = description
-        },
+        modifier = modifier
+            .graphicsLayer {
+                val scale = 1f + pulse * 0.08f
+                scaleX = scale
+                scaleY = scale
+            }
+            .semantics {
+                contentDescription = description
+            },
         color = PreviewNavy.copy(alpha = 0.82f),
+        border = if (pulse > 0f) BorderStroke(1.dp, Accent.copy(alpha = pulse * 0.85f)) else null,
         shape = RoundedCornerShape(14.dp),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
@@ -768,13 +955,24 @@ private fun DistanceHudBadge(
 }
 
 @Composable
-private fun CoinHudBadge(count: Int, modifier: Modifier = Modifier) {
+private fun CoinHudBadge(
+    count: Int,
+    pulse: Float = 0f,
+    modifier: Modifier = Modifier,
+) {
     val description = stringResource(R.string.coin_hud_description, count)
     Surface(
-        modifier = modifier.semantics {
-            contentDescription = description
-        },
+        modifier = modifier
+            .graphicsLayer {
+                val scale = 1f + pulse * 0.22f
+                scaleX = scale
+                scaleY = scale
+            }
+            .semantics {
+                contentDescription = description
+            },
         color = PreviewNavy.copy(alpha = 0.82f),
+        border = if (pulse > 0f) BorderStroke(1.5.dp, CoinGold.copy(alpha = pulse)) else null,
         shape = RoundedCornerShape(999.dp),
     ) {
         Text(
@@ -925,6 +1123,8 @@ private class PreviewSurfaceView(
     onDistanceChanged: (Long) -> Unit,
     onBestDistanceChanged: (Long) -> Unit,
     onCoinCountChanged: (Int) -> Unit,
+    onJumpTriggered: () -> Unit,
+    onImpactTriggered: () -> Unit,
     onRunEnded: (RunResult) -> Unit,
 ) : SurfaceView(context), DefaultLifecycleObserver {
     private val renderer = ModelPreviewRenderer(
@@ -936,6 +1136,8 @@ private class PreviewSurfaceView(
         onDistanceChanged,
         onBestDistanceChanged,
         onCoinCountChanged,
+        onJumpTriggered,
+        onImpactTriggered,
         onRunEnded,
     )
 

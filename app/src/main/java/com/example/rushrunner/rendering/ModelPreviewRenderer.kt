@@ -11,6 +11,7 @@ import com.example.rushrunner.gameplay.BestDistanceTracker
 import com.example.rushrunner.gameplay.LaneDirection
 import com.example.rushrunner.gameplay.ObstacleType
 import com.example.rushrunner.gameplay.RunResult
+import com.example.rushrunner.gameplay.RunnerMovement
 import com.example.rushrunner.gameplay.TrackRun
 import com.example.rushrunner.storage.SharedPreferencesDistanceRecordStore
 import com.google.android.filament.Box
@@ -59,6 +60,8 @@ internal class ModelPreviewRenderer(
     private val onDistanceChanged: (Long) -> Unit = {},
     private val onBestDistanceChanged: (Long) -> Unit = {},
     private val onCoinCountChanged: (Int) -> Unit = {},
+    private val onJumpTriggered: () -> Unit = {},
+    private val onImpactTriggered: () -> Unit = {},
     private val onRunEnded: (RunResult) -> Unit = {},
 ) : AutoCloseable {
     private val choreographer = Choreographer.getInstance()
@@ -112,6 +115,7 @@ internal class ModelPreviewRenderer(
     private var renderStaticFrameOnce = false
     private var trackTransformsDirty = false
     private var resultReady = false
+    private var impactNotified = false
     private var debugBoundsEnabled = false
     private var reportedHit: ObstacleType? = null
     private var reportedDistanceMeters = -1L
@@ -316,6 +320,7 @@ internal class ModelPreviewRenderer(
         trackRun.reset()
         trackCoins?.reset()
         resultReady = false
+        impactNotified = false
         reportObstacleHit(null)
         reportDistance(0L)
         reportBestDistance(trackRun.bestDistanceMeters)
@@ -759,6 +764,9 @@ internal class ModelPreviewRenderer(
             val alpha = 1.0 - exp(-CAMERA_FOLLOW_RATE * trackStep / NANOS_PER_SECOND)
             cameraX += ((targetCameraX - cameraX) * alpha).toFloat()
         }
+        if (trackRun.result == null && trackRun.movementTransition == RunnerMovement.Transition.JUMP) {
+            onJumpTriggered()
+        }
         reportDistance(trackRun.wholeDistanceMeters)
         reportCoinCount(trackRun.coinCount)
         trackTransformsDirty = true
@@ -768,6 +776,10 @@ internal class ModelPreviewRenderer(
         reportBestDistance(result.bestDistanceMeters)
         reportCoinCount(result.coinsCollected)
         reportObstacleHit(result.obstacleType)
+        if (!impactNotified) {
+            impactNotified = true
+            onImpactTriggered()
+        }
         playback?.startTrackHit()
         return playback?.advanceTrackHit(0L) != false
     }
