@@ -1,5 +1,8 @@
 package com.example.rushrunner.rendering
 
+import com.example.rushrunner.gameplay.ObstacleInstance
+import com.example.rushrunner.gameplay.ObstacleType
+import com.example.rushrunner.gameplay.RunnerImpact
 import com.example.rushrunner.gameplay.RunnerMovement
 import com.example.rushrunner.gameplay.RunnerMovement.Transition
 import kotlin.random.Random
@@ -14,7 +17,7 @@ class RunnerPlaybackTest {
     fun resolvesAllClipsByExactNameRegardlessOfOrder() {
         val names = listOf(
             "Idle", "run", "Backflip", "HeadphoneAdjust", "Victory", "Run", "Land", "LookAround", "Stretch", "Jump",
-            "Slide", "Hit",
+            "Slide", "Hit", "AirCrash", "HurdleHit", "HurdleAirHit", "HurdleHitLeft",
         )
         val playback = RunnerPlayback(names.size, names::get, { 2f })
         val indexByClip = listOf(
@@ -29,6 +32,10 @@ class RunnerPlaybackTest {
             RunnerClip.LAND to 6,
             RunnerClip.SLIDE to 10,
             RunnerClip.HIT to 11,
+            RunnerClip.AIR_CRASH to 12,
+            RunnerClip.HURDLE_HIT to 13,
+            RunnerClip.HURDLE_AIR_HIT to 14,
+            RunnerClip.HURDLE_HIT_LEFT to 15,
         )
         for ((clip, index) in indexByClip) {
             playback.reset(clip)
@@ -361,18 +368,19 @@ class RunnerPlaybackTest {
     @Test
     fun trackHitIgnoresMovementTransitionsAndHoldsItsLastPoseUntilRetry() {
         val playback = samplePlayback(defaultClip = RunnerClip.RUN)
+        val impact = RunnerImpact(ObstacleInstance(0, ObstacleType.BLOCKER), 0f, 0.0)
         playback.advanceTrack(20_000_000L, 0f, Transition.JUMP)
-        playback.startTrackHit()
+        playback.startTrackHit(impact)
         assertEquals(RunnerClip.HIT, playback.activeClip)
-        assertFalse(playback.advanceTrackHit(1_000_000_000L))
+        assertFalse(playback.stepImpact(impact, 1_000_000_000L))
         val hitSample = playback.sampleIdAt(playback.sampleCount - 1)
         assertEquals(MAX_FRAME_NANOS, playback.timeAt(playback.sampleCount - 1))
 
         playback.paused = true
-        assertFalse(playback.advanceTrackHit(MAX_FRAME_NANOS))
+        assertFalse(playback.advanceTrackHit(impact))
         assertEquals(MAX_FRAME_NANOS, playback.timeAt(playback.sampleCount - 1))
         playback.paused = false
-        playback.startTrackHit()
+        playback.startTrackHit(impact)
         playback.advanceTrack(MAX_FRAME_NANOS, 1f, Transition.LAND)
         assertEquals(hitSample, playback.sampleIdAt(playback.sampleCount - 1))
         assertEquals(MAX_FRAME_NANOS, playback.timeAt(playback.sampleCount - 1))
@@ -381,11 +389,11 @@ class RunnerPlaybackTest {
         var remaining = duration - MAX_FRAME_NANOS
         while (remaining > 1L) {
             val step = minOf(MAX_FRAME_NANOS, remaining - 1L)
-            assertFalse(playback.advanceTrackHit(step))
+            assertFalse(playback.stepImpact(impact, step))
             remaining -= step
         }
-        assertTrue(playback.advanceTrackHit(1L))
-        assertTrue(playback.advanceTrackHit(MAX_FRAME_NANOS))
+        assertTrue(playback.stepImpact(impact, 1L))
+        assertTrue(playback.stepImpact(impact, MAX_FRAME_NANOS))
         assertEquals(1, playback.sampleCount)
         assertEquals(RunnerClip.HIT, playback.activeClip)
         assertEquals(duration, playback.timeAt(0))
@@ -396,11 +404,96 @@ class RunnerPlaybackTest {
     }
 
     @Test
-    fun trackHitWithoutAnAssetClipSettlesImmediately() {
+    fun hurdleHitsMatchTheStrideAndFinishOnlyAfterTheFallSettles() {
+        val playback = samplePlayback(defaultClip = RunnerClip.RUN)
+        val hurdle = ObstacleInstance(0, ObstacleType.HURDLE)
+
+        fun assertCompletesAfterHold(impact: RunnerImpact, clip: RunnerClip) {
+            val duration = durationOf(clip)
+            val settledTime = duration - 200_000_000L
+            val contactTime = if (impact.wasAirborne) 266_666_667L else 0L
+            val fastMotionTime = (settledTime - contactTime + 1L) / 2L
+            var remaining = impact.fallDurationNanos + fastMotionTime - impact.elapsedNanos
+            while (remaining > 0L) {
+                val step = minOf(remaining, MAX_FRAME_NANOS)
+                assertFalse(playback.stepImpact(impact, step))
+                remaining -= step
+            }
+            assertEquals(settledTime, playback.timeAt(0))
+            repeat(3) { assertFalse(playback.stepImpact(impact, MAX_FRAME_NANOS)) }
+            assertFalse(playback.stepImpact(impact, MAX_FRAME_NANOS - 1L))
+            assertTrue(playback.stepImpact(impact, 1L))
+            assertEquals(duration, playback.timeAt(0))
+        }
+
+        for ((runTime, clip) in listOf(35_000_000L to RunnerClip.HURDLE_HIT_LEFT, 490_000_000L to RunnerClip.HURDLE_HIT)) {
+            val groundedHit = RunnerImpact(hurdle, 0f, 0.0)
+            playback.reset(RunnerClip.RUN)
+            playback.advanceFor(runTime)
+            playback.startTrackHit(groundedHit)
+            assertEquals(clip, playback.activeClip)
+            assertFalse(playback.stepImpact(groundedHit, MAX_FRAME_NANOS))
+            assertEquals(2L * MAX_FRAME_NANOS, playback.timeAt(playback.sampleCount - 1))
+            assertCompletesAfterHold(groundedHit, clip)
+        }
+
+        playback.reset(RunnerClip.JUMP)
+        playback.advanceTrack(0L, 0.15f)
+        val jumpPose = playback.timeAt(0)
+        val airHit = RunnerImpact(hurdle, .65f, 5.0)
+        playback.startTrackHit(airHit)
+        assertEquals(RunnerClip.HURDLE_AIR_HIT, playback.activeClip)
+        assertEquals(1f, playback.weightAt(0), 0f)
+        assertFalse(playback.stepImpact(airHit, 20_000_000L))
+        assertEquals(jumpPose, playback.timeAt(0))
+
+        val touchdownTime = 266_666_667L
+        while (!airHit.hasLanded) {
+            assertTrue(playback.timeAt(playback.sampleCount - 1) < touchdownTime)
+            assertFalse(playback.stepImpact(airHit, 20_000_000L))
+        }
+        assertEquals(touchdownTime + 2L * airHit.groundedNanos, playback.timeAt(0))
+        assertCompletesAfterHold(airHit, RunnerClip.HURDLE_AIR_HIT)
+    }
+
+    @Test
+    fun solidObstaclesPlayTheFullKnockdownBeforeResults() {
+        val playback = samplePlayback(defaultClip = RunnerClip.RUN)
+        for (type in ObstacleType.entries.filterNot { it == ObstacleType.HURDLE }) {
+            for (height in listOf(0f, 0.72f)) {
+                val impact = RunnerImpact(ObstacleInstance(0, type), height, 0.0)
+                val clip = if (impact.wasAirborne) RunnerClip.AIR_CRASH else RunnerClip.HIT
+                playback.reset(if (impact.wasAirborne) RunnerClip.JUMP else RunnerClip.RUN)
+                playback.startTrackHit(impact)
+                assertEquals(clip, playback.activeClip)
+
+                val contactTime = if (impact.wasAirborne) 266_666_667L else 0L
+                var remaining = impact.fallDurationNanos + durationOf(clip) - contactTime - 1L
+                while (remaining > 0L) {
+                    val step = minOf(remaining, MAX_FRAME_NANOS)
+                    assertFalse(playback.stepImpact(impact, step))
+                    remaining -= step
+                }
+                assertTrue(playback.stepImpact(impact, 1L))
+                assertEquals(durationOf(clip), playback.timeAt(0))
+            }
+        }
+    }
+
+    @Test
+    fun trackHitWithoutAnAssetClipStillWaitsForGroundContact() {
         val playback = RunnerPlayback(1, { "Run" }, { 0.8f }, defaultClip = RunnerClip.RUN)
-        playback.startTrackHit()
-        assertTrue(playback.advanceTrackHit(0L))
+        val impact = RunnerImpact(ObstacleInstance(0, ObstacleType.HURDLE), .6f, 1.0)
+        playback.startTrackHit(impact)
+        assertFalse(playback.advanceTrackHit(impact))
+        repeat(10) { impact.advance(MAX_FRAME_NANOS) }
+        assertTrue(playback.advanceTrackHit(impact))
         assertEquals(RunnerClip.RUN, playback.activeClip)
+    }
+
+    private fun RunnerPlayback.stepImpact(impact: RunnerImpact, step: Long): Boolean {
+        impact.advance(step)
+        return advanceTrackHit(impact)
     }
 
     private fun samplePlayback(defaultClip: RunnerClip = RunnerClip.IDLE): RunnerPlayback {
@@ -420,6 +513,9 @@ class RunnerPlaybackTest {
     }
 
     private companion object {
-        val durationSeconds = listOf(4.0f, 0.8f, 2.6f, 3.4f, 3.6f, 1.5f, 2.0f, 0.60f, 0.20f, 0.80f, 20f / 30f)
+        val durationSeconds = listOf(
+            4.0f, 0.8f, 2.6f, 3.4f, 3.6f, 1.5f, 2.0f, 0.60f, 0.20f, 0.80f, 32f / 30f, 40f / 30f, 35f / 30f,
+            40f / 30f, 43f / 30f,
+        )
     }
 }

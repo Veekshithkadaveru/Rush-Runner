@@ -37,7 +37,7 @@ class RunRetryInstrumentedTest {
                     if (cycle == 0) R.string.obstacle_blocker else R.string.obstacle_hurdle,
                 )
                 val summary = awaitText("result for $obstacleLabel") { text ->
-                    text.endsWith(" m · $obstacleLabel")
+                    text.contains(" m · ") && text.endsWith(" · $obstacleLabel")
                 }.text
                 if (cycle == 1) {
                     scenario.moveToState(Lifecycle.State.CREATED)

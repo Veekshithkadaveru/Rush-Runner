@@ -33,8 +33,8 @@ class RunnerPose:
         offset = Vector((x, y, height - self.rest['pelvis'].translation.z))
         self.pelvis_location = self.rest['pelvis'].to_3x3().transposed() @ offset
 
-    def leg(self, side, ankle, shoe_turn):
-        """Solve a two-bone leg towards the ankle with the knee pointing forward."""
+    def leg(self, side, ankle, shoe_turn, knee_direction=None):
+        """Solve a two-bone leg towards the ankle, bending towards the knee direction."""
         thigh, shin, foot = (f'{joint}.{side}' for joint in ('thigh', 'shin', 'foot'))
         base = self.world('pelvis') @ self.bind[thigh]
         delta = ankle - base.translation
@@ -43,7 +43,7 @@ class RunnerPose:
         if not abs(a - b) < reach < a + b:
             raise ValueError(f'{side} ankle is out of reach: {reach:.4f} m (maximum {a + b:.4f} m)')
         line = delta / reach
-        forward = Vector((0, -1, 0))
+        forward = Vector((0, -1, 0)) if knee_direction is None else knee_direction
         pole = (forward - line * forward.dot(line)).normalized()
         projected = (a*a - b*b + reach*reach) / (2 * reach)
         upper = line * projected + pole * sqrt(a*a - projected*projected)
@@ -191,7 +191,9 @@ from clip_backflip import (CLIP_FRAMES as BACKFLIP_FRAMES, CLIP_NAME as BACKFLIP
                            REVIEW_FRAMES as BACKFLIP_REVIEW, backflip)
 from clip_headphone_adjust import (CLIP_FRAMES as HEADPHONE_ADJUST_FRAMES, CLIP_NAME as HEADPHONE_ADJUST_NAME,
                                    REVIEW_FRAMES as HEADPHONE_ADJUST_REVIEW, headphone_adjust)
-from clip_hit import HIT_FRAMES, HIT_REVIEW, hit
+from clip_crash import AIR_CRASH_FRAMES, AIR_CRASH_REVIEW, HIT_FRAMES, HIT_REVIEW, air_crash, hit
+from clip_hurdle import (HURDLE_AIR_FRAMES, HURDLE_AIR_REVIEW, HURDLE_HIT_FRAMES, HURDLE_HIT_REVIEW,
+                         hurdle_air_hit, hurdle_hit, hurdle_hit_left)
 from clip_jump_land import JUMP_FRAMES, JUMP_REVIEW, LAND_FRAMES, LAND_REVIEW, jump, land
 from clip_look_around import (CLIP_FRAMES as LOOK_AROUND_FRAMES, CLIP_NAME as LOOK_AROUND_NAME,
                               REVIEW_FRAMES as LOOK_AROUND_REVIEW, look_around)
@@ -211,6 +213,10 @@ CLIPS.update({
     'Land': (LAND_FRAMES, land),
     'Slide': (SLIDE_FRAMES, slide),
     'Hit': (HIT_FRAMES, hit),
+    'HurdleHit': (HURDLE_HIT_FRAMES, hurdle_hit),
+    'HurdleHitLeft': (HURDLE_HIT_FRAMES, hurdle_hit_left),
+    'HurdleAirHit': (HURDLE_AIR_FRAMES, hurdle_air_hit),
+    'AirCrash': (AIR_CRASH_FRAMES, air_crash),
 })
 REVIEW_BEATS.update({
     HEADPHONE_ADJUST_NAME: HEADPHONE_ADJUST_REVIEW,
@@ -222,4 +228,8 @@ REVIEW_BEATS.update({
     'Land': LAND_REVIEW,
     'Slide': SLIDE_REVIEW,
     'Hit': HIT_REVIEW,
+    'HurdleHit': HURDLE_HIT_REVIEW,
+    'HurdleHitLeft': HURDLE_HIT_REVIEW,
+    'HurdleAirHit': HURDLE_AIR_REVIEW,
+    'AirCrash': AIR_CRASH_REVIEW,
 })

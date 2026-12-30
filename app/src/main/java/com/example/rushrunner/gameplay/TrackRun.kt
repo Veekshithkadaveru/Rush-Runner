@@ -36,12 +36,17 @@ internal class TrackRun(
     val currentSpeedMetersPerSecond: Double
         get() = track.speedMetersPerSecond
 
+    val runnerHeightMeters: Float
+        get() = impact?.heightMeters ?: runnerMovement.heightMeters
+
     var coinCount: Int = 0
         private set
 
     var movementTransition = RunnerMovement.Transition.NONE
         private set
     var result: RunResult? = null
+        private set
+    var impact: RunnerImpact? = null
         private set
 
     init {
@@ -61,6 +66,7 @@ internal class TrackRun(
         coinPlacements.clear()
         patterns.reset(track)
         movementTransition = RunnerMovement.Transition.NONE
+        impact = null
         result = null
     }
 
@@ -84,6 +90,7 @@ internal class TrackRun(
         if (elapsedNanos > 0L) {
             val hit = collisionChecker.firstHit(obstacles, laneMovement, runnerMovement)
             if (hit != null) {
+                impact = RunnerImpact(hit, runnerMovement.heightMeters, runnerMovement.verticalSpeedMetersPerSecond)
                 val isNewBest = bestDistanceTracker.record(track.distanceMeters)
                 result = RunResult(
                     distanceMeters = track.distanceMeters,
@@ -114,7 +121,7 @@ internal class TrackRun(
 
     fun writeRunnerBounds(out: Aabb) {
         collisionChecker.writeRunnerBounds(
-            laneMovement.currentX, runnerMovement.heightMeters, runnerMovement.collisionHeightMeters, out,
+            laneMovement.currentX, runnerHeightMeters, runnerMovement.collisionHeightMeters, out,
         )
     }
 }

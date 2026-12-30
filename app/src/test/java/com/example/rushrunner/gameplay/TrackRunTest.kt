@@ -90,6 +90,59 @@ class TrackRunTest {
         assertTrue(run.requestLaneMove(LaneDirection.LEFT))
     }
 
+    @Test
+    fun clippingAHurdleOnEitherSideOfTheApexDropsTheRunnerWhileTheCourseStaysFrozen() {
+        val run = TrackRun()
+        for (framesSinceTakeoff in listOf(4, 35)) {
+            run.reset()
+            run.advanceFrame(0L)
+            assertTrue(run.requestJump())
+            var now = FRAME_NANOS
+            run.advanceFrame(now)
+            repeat(framesSinceTakeoff) {
+                now += FRAME_NANOS
+                run.advanceFrame(now)
+            }
+            val hurdle = run.obstacles.first()
+            hurdle.place(ObstacleType.HURDLE, lane = LaneMovement.CENTER_LANE, z = -0.1f)
+            now += FRAME_NANOS
+            run.advanceFrame(now)
+
+            val impact = checkNotNull(run.impact)
+            val result = checkNotNull(run.result)
+            assertSame(hurdle, impact.obstacle)
+            assertEquals(ObstacleType.HURDLE, result.obstacleType)
+            assertTrue(impact.wasAirborne)
+            assertFalse(impact.hasLanded)
+            var previousHeight = run.runnerHeightMeters
+            assertEquals(run.runnerMovement.heightMeters, previousHeight, 0f)
+            assertTrue(previousHeight in 0.1f..0.85f)
+            assertFalse(run.requestJump())
+            assertFalse(run.requestLaneMove(LaneDirection.RIGHT))
+
+            val bounds = Aabb()
+            repeat(20) {
+                now += FRAME_NANOS
+                assertEquals(0L, run.advanceFrame(now))
+                impact.advance(FRAME_NANOS)
+                val height = run.runnerHeightMeters
+                if (previousHeight > 0f) assertTrue(height < previousHeight)
+                run.writeRunnerBounds(bounds)
+                assertEquals(height, bounds.minY, 0f)
+                previousHeight = height
+            }
+            assertTrue(impact.hasLanded)
+            assertEquals(0f, run.runnerHeightMeters, 0f)
+            assertEquals(-0.1f, hurdle.z, 0f)
+            assertSame(result, run.result)
+            assertEquals(result.distanceMeters, run.track.distanceMeters, 0.0)
+
+            run.reset()
+            assertNull(run.impact)
+            assertEquals(0f, run.runnerHeightMeters, 0f)
+        }
+    }
+
     private fun placements(run: TrackRun): List<Placement> =
         run.obstacles.filter { it.active }.map { Placement(it.id, it.lane, it.type, it.z, it.previousZ) }
 

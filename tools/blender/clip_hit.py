@@ -1,20 +1,16 @@
-"""Impact recoil, a braking step and a braced pose on the existing runner rig."""
+"""Initial recoil for the runner's grounded crash."""
 
 from mathutils import Quaternion, Vector
 
 from clip_jump_land import RUN_CONTACT_FRAME
 from runner_motion import run
 
-HIT_FRAMES = 20
-HIT_REVIEW = (0, 2, 4, 8, 12, 16, HIT_FRAMES)
-
-
 def ease(progress):
     t = max(0., min(1., progress))
     return t * t * (3. - 2. * t)
 
 
-def hit(pose, frame, soles):
+def hit_recoil(pose, frame, soles):
     run(pose, RUN_CONTACT_FRAME, soles)
     if frame == 0:
         return

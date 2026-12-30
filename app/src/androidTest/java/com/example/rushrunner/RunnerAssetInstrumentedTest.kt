@@ -78,7 +78,11 @@ class RunnerAssetInstrumentedTest {
         assertEquals("Jump duration", 0.60f, durations["Jump"] ?: -1f, 0.002f)
         assertEquals("Land duration", 0.20f, durations["Land"] ?: -1f, 0.002f)
         assertEquals("Slide duration", 0.80f, durations["Slide"] ?: -1f, 0.002f)
-        assertEquals("Hit duration", 20f / 30f, durations["Hit"] ?: -1f, 0.002f)
+        assertEquals("Hit duration", 32f / 30f, durations["Hit"] ?: -1f, 0.002f)
+        assertEquals("HurdleHit duration", 40f / 30f, durations["HurdleHit"] ?: -1f, 0.002f)
+        assertEquals("HurdleHitLeft duration", 40f / 30f, durations["HurdleHitLeft"] ?: -1f, 0.002f)
+        assertEquals("HurdleAirHit duration", 43f / 30f, durations["HurdleAirHit"] ?: -1f, 0.002f)
+        assertEquals("AirCrash duration", 35f / 30f, durations["AirCrash"] ?: -1f, 0.002f)
         for (index in 0 until animator.animationCount) {
             val duration = animator.getAnimationDuration(index)
             animator.applyAnimation(index, 0f)
@@ -143,7 +147,7 @@ class RunnerAssetInstrumentedTest {
         val restRoot = transforms.getTransform(root, FloatArray(16))
         val matrix = FloatArray(16)
 
-        for (clip in listOf("Jump", "Land", "Slide", "Hit")) {
+        for (clip in listOf("Jump", "Land", "Slide", "Hit", "HurdleHit", "HurdleHitLeft", "HurdleAirHit", "AirCrash")) {
             val index = indices.getValue(clip)
             val duration = animator.getAnimationDuration(index)
             for (sample in 0..60) {

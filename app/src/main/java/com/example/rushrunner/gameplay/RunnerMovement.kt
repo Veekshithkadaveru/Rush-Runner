@@ -15,6 +15,9 @@ internal class RunnerMovement {
     val flightProgress: Float
         get() = jump.flightProgress
 
+    val verticalSpeedMetersPerSecond: Double
+        get() = jump.verticalSpeedMetersPerSecond
+
     val activeSlideElapsedNanos: Long
         get() = slideElapsedNanos
 

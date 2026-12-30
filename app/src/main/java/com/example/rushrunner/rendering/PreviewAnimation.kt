@@ -1,5 +1,7 @@
 package com.example.rushrunner.rendering
 
+import com.example.rushrunner.gameplay.ObstacleType
+import com.example.rushrunner.gameplay.RunnerImpact
 import com.example.rushrunner.gameplay.RunnerMovement
 import com.example.rushrunner.gameplay.RunnerMovement.Transition
 import kotlin.math.roundToLong
@@ -21,6 +23,19 @@ internal enum class RunnerClip(
     LAND("Land", looping = false),
     SLIDE("Slide", looping = false),
     HIT("Hit", looping = false),
+    HURDLE_HIT("HurdleHit", looping = false),
+    AIR_CRASH("AirCrash", looping = false),
+    HURDLE_HIT_LEFT("HurdleHitLeft", looping = false),
+    HURDLE_AIR_HIT("HurdleAirHit", looping = false);
+
+    val isAirHit: Boolean
+        get() = this == AIR_CRASH || this == HURDLE_AIR_HIT
+
+    val isHurdleHit: Boolean
+        get() = this == HURDLE_HIT || this == HURDLE_HIT_LEFT || this == HURDLE_AIR_HIT
+
+    val isHit: Boolean
+        get() = this == HIT || this == AIR_CRASH || isHurdleHit
 }
 
 internal enum class PreviewSpeed(val multiplier: Double) {
@@ -134,7 +149,7 @@ internal class RunnerPlayback(
         transition: Transition = Transition.NONE,
         slideElapsedNanos: Long = -1L,
     ) {
-        if (paused || activeClip == RunnerClip.HIT) return
+        if (paused || activeClip?.isHit == true) return
 
         when (transition) {
             Transition.NONE -> Unit
@@ -168,21 +183,72 @@ internal class RunnerPlayback(
         }
     }
 
-    fun startTrackHit() {
-        if (activeClip == RunnerClip.HIT || !isAvailable(RunnerClip.HIT)) return
+    fun startTrackHit(impact: RunnerImpact) {
+        if (activeClip?.isHit == true) return
+        val hurdle = impact.obstacle.type == ObstacleType.HURDLE
+        val clip = when {
+            hurdle && impact.wasAirborne && isAvailable(RunnerClip.HURDLE_AIR_HIT) -> RunnerClip.HURDLE_AIR_HIT
+            impact.wasAirborne && isAvailable(RunnerClip.AIR_CRASH) -> RunnerClip.AIR_CRASH
+            hurdle && isAvailable(RunnerClip.HURDLE_HIT_LEFT) && leftFootSupportsRun() -> RunnerClip.HURDLE_HIT_LEFT
+            hurdle && isAvailable(RunnerClip.HURDLE_HIT) -> RunnerClip.HURDLE_HIT
+            isAvailable(RunnerClip.HIT) -> RunnerClip.HIT
+            else -> return
+        }
         pendingClip = null
         if (sampleCount == MAX_BLEND_SAMPLES) {
-            reset(RunnerClip.HIT)
+            reset(clip)
         } else {
-            startClip(RunnerClip.HIT, blendNanos = HIT_BLEND_NANOS)
+            val blendNanos = when {
+                clip.isAirHit -> impact.fallDurationNanos.coerceIn(MIN_AIR_HIT_BLEND_NANOS, HIT_BLEND_NANOS)
+                clip.isHurdleHit -> HURDLE_HIT_BLEND_NANOS
+                else -> HIT_BLEND_NANOS
+            }
+            startClip(clip, blendNanos = blendNanos)
         }
     }
 
-    /** Run the impact on its own clock and keep its final pose for the result screen. */
-    fun advanceTrackHit(elapsedNanos: Long): Boolean {
-        if (activeClip != RunnerClip.HIT) return true
-        if (!paused) advanceSamples(elapsedNanos.coerceIn(0L, MAX_FRAME_NANOS))
-        return timeAt(sampleCount - 1) == durations[RunnerClip.HIT.ordinal]
+    private fun leftFootSupportsRun(): Boolean {
+        val sample = (0 until sampleCount).maxByOrNull(::weightAt) ?: return false
+        if (clipAt(sample) != RunnerClip.RUN) return false
+
+        // The Run loop reaches left midstance at frame 2 and right midstance at frame 11 of 18.
+        val phase = timeAt(sample).toDouble() / durations[RunnerClip.RUN.ordinal]
+        return phase < 6.5 / 18.0 || phase >= 15.5 / 18.0
+    }
+
+    /** Keep the contact pose during the blend and hold the last pose for the result screen. */
+    fun advanceTrackHit(impact: RunnerImpact): Boolean {
+        val clip = activeClip ?: return impact.hasLanded
+        if (!clip.isHit) return impact.hasLanded
+        val duration = durations[clip.ordinal]
+        if (!paused) {
+            if (sampleCount > 1) {
+                elapsedBlendNanos = impact.elapsedNanos
+                if (elapsedBlendNanos >= blendDurationNanos) finishBlend()
+            }
+            // The first eight air frames reach for the road and end at physical touchdown.
+            val contactTime = if (clip.isAirHit) minOf(AIR_CONTACT_NANOS, duration) else 0L
+            val airTime = (contactTime * impact.fallProgress).roundToLong()
+            val groundElapsed = if (clip.isAirHit) impact.groundedNanos else impact.elapsedNanos
+            val groundTime = if (clip.isHurdleHit) {
+                hurdleFallTime(groundElapsed, duration - contactTime)
+            } else {
+                groundElapsed
+            }
+            playheads[sampleCount - 1] = (airTime + groundTime).coerceAtMost(duration)
+        }
+        return impact.hasLanded && timeAt(sampleCount - 1) == duration
+    }
+
+    private fun hurdleFallTime(elapsedNanos: Long, durationNanos: Long): Long {
+        // Play the trip and collapse twice as fast. The final six frames still hold for 0.20 s.
+        val motionNanos = (durationNanos - 200_000_000L).coerceAtLeast(0L)
+        val quickMotionNanos = (motionNanos + 1L) / 2L
+        return if (elapsedNanos < quickMotionNanos) {
+            elapsedNanos * 2L
+        } else {
+            motionNanos + (elapsedNanos - quickMotionNanos)
+        }
     }
 
     /**
@@ -317,6 +383,9 @@ internal class RunnerPlayback(
         const val INTERRUPT_BLEND_NANOS = 200_000_000L
         const val TAKEOFF_BLEND_NANOS = 80_000_000L
         const val HIT_BLEND_NANOS = 80_000_000L
+        const val HURDLE_HIT_BLEND_NANOS = 55_000_000L
+        const val MIN_AIR_HIT_BLEND_NANOS = 40_000_000L
+        const val AIR_CONTACT_NANOS = 266_666_667L
         const val RUN_CONTACT_NANOS = 366_666_667L
         const val IDLE_INTERVAL_NANOS = 5_000_000_000L
         const val SLIDE_ENTRY_REAL_NANOS = 110_000_000L
