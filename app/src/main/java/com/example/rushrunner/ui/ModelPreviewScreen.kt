@@ -7,26 +7,37 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -51,6 +62,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -60,6 +72,9 @@ import androidx.lifecycle.LifecycleOwner
 import com.example.rushrunner.BuildConfig
 import com.example.rushrunner.R
 import com.example.rushrunner.gameplay.BestDistanceTracker
+import com.example.rushrunner.gameplay.GameFlowController
+import com.example.rushrunner.gameplay.GameFlowEvent
+import com.example.rushrunner.gameplay.GameScreen
 import com.example.rushrunner.gameplay.LaneDirection
 import com.example.rushrunner.gameplay.ObstacleType
 import com.example.rushrunner.gameplay.RunResult
@@ -96,16 +111,28 @@ private val RunResultSaver = listSaver<RunResult?, Any>(
     },
 )
 
-private enum class PreviewMode(val title: Int) {
-    INSPECTION(R.string.runner_preview),
-    TRACK(R.string.track_preview),
-    COIN(R.string.coin_demo),
-}
-
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
-    var mode by rememberSaveable { mutableStateOf(PreviewMode.INSPECTION) }
+internal fun ModelPreviewScreen(
+    lifecycle: Lifecycle,
+    hasWindowFocus: Boolean = true,
+) {
+    val context = LocalContext.current
+    val recordStore = remember(context) { SharedPreferencesDistanceRecordStore(context) }
+    var runResult by rememberSaveable(stateSaver = RunResultSaver) { mutableStateOf<RunResult?>(null) }
+    var savedScreenName by rememberSaveable { mutableStateOf(GameScreen.START.name) }
+    val flow = remember {
+        val restored = GameScreen.entries.firstOrNull { it.name == savedScreenName }
+        GameFlowController(
+            debugToolsEnabled = BuildConfig.DEBUG,
+            initialScreen = GameFlowController.restoreScreen(
+                saved = restored,
+                hasSavedResult = runResult != null,
+                debugToolsEnabled = BuildConfig.DEBUG,
+            ),
+        )
+    }
+    var screen by remember { mutableStateOf(flow.screen) }
     var runnerYaw by rememberSaveable { mutableFloatStateOf(0f) }
     var activeClip by rememberSaveable { mutableStateOf<RunnerClip?>(RunnerClip.IDLE) }
     var requestedClip by remember { mutableStateOf(RunnerClip.IDLE) }
@@ -114,49 +141,87 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
     var debugBounds by rememberSaveable { mutableStateOf(false) }
     var hitCount by remember { mutableIntStateOf(0) }
     var lastHitType by remember { mutableStateOf<ObstacleType?>(null) }
-    val context = LocalContext.current
     var distanceMeters by remember { mutableStateOf(0L) }
-    var bestDistanceMeters by remember {
-        mutableStateOf(SharedPreferencesDistanceRecordStore(context).readBestDistanceMeters())
-    }
+    var bestDistanceMeters by remember { mutableStateOf(recordStore.readBestDistanceMeters()) }
     var coinCount by remember { mutableIntStateOf(0) }
-    var runResult by rememberSaveable(stateSaver = RunResultSaver) { mutableStateOf<RunResult?>(null) }
     var hasLiveResult by remember { mutableStateOf(false) }
     // A recreated activity can show the saved result before it needs a new track scene.
-    val showSavedResultOnly = runResult != null && !hasLiveResult
+    val showSavedResultOnly = screen == GameScreen.RESULTS && runResult != null && !hasLiveResult
+    val isDebugPreview = screen == GameScreen.DEBUG_RUNNER_PREVIEW || screen == GameScreen.DEBUG_COIN_DEMO
     val density = LocalDensity.current.density
     val swipeDetector = remember { SwipeDetector(density) }
     val surfaceRef = remember { SurfaceRef() }
     SideEffect { swipeDetector.density = density }
-    DisposableEffect(lifecycle, mode, swipeDetector) {
+
+    val canResumeNow: () -> Boolean = {
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && hasWindowFocus
+    }
+    val dispatchFlow: (GameFlowEvent) -> GameScreen = { event ->
+        val next = flow.onEvent(event, canResume = canResumeNow())
+        if (next != screen) {
+            if (next != GameScreen.PLAYING) swipeDetector.reset()
+            screen = next
+            savedScreenName = next.name
+        }
+        next
+    }
+    val resetRunUiState: () -> Unit = {
         swipeDetector.reset()
+        distanceMeters = 0L
+        coinCount = 0
+        hitCount = 0
+        lastHitType = null
+        runResult = null
+        hasLiveResult = false
+        bestDistanceMeters = recordStore.readBestDistanceMeters()
+    }
+
+    LaunchedEffect(hasWindowFocus) {
+        if (!hasWindowFocus && flow.screen == GameScreen.PLAYING) {
+            swipeDetector.reset()
+            surfaceRef.view?.setGameplayPaused(true)
+            dispatchFlow(GameFlowEvent.FOCUS_LOST)
+        }
+    }
+
+    DisposableEffect(lifecycle, swipeDetector) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 swipeDetector.reset()
+                if (flow.screen == GameScreen.PLAYING) {
+                    surfaceRef.view?.setGameplayPaused(true)
+                    dispatchFlow(GameFlowEvent.LIFECYCLE_PAUSED)
+                }
             }
         }
-        if (mode == PreviewMode.TRACK) {
-            lifecycle.addObserver(observer)
-        }
+        lifecycle.addObserver(observer)
         onDispose {
-            if (mode == PreviewMode.TRACK) {
-                lifecycle.removeObserver(observer)
-            }
+            lifecycle.removeObserver(observer)
             swipeDetector.reset()
         }
     }
+
     val selectClip: (RunnerClip) -> Unit = {
         requestedClip = it
         clipRequest++
     }
-    val changeMode: (PreviewMode) -> Unit = {
-        runResult = null
-        hasLiveResult = false
-        distanceMeters = 0L
-        coinCount = 0
-        mode = it
+    val returnToMenu: () -> Unit = {
+        resetRunUiState()
+        dispatchFlow(GameFlowEvent.OPEN_MENU)
     }
-    BackHandler(enabled = mode != PreviewMode.INSPECTION) { changeMode(PreviewMode.INSPECTION) }
+
+    BackHandler(enabled = flow.handlesBack()) {
+        val previous = flow.screen
+        val next = dispatchFlow(GameFlowEvent.BACK)
+        when {
+            previous == GameScreen.PLAYING && next == GameScreen.PAUSED -> {
+                surfaceRef.view?.setGameplayPaused(true)
+            }
+            next == GameScreen.START -> {
+                resetRunUiState()
+            }
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -169,16 +234,30 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            PreviewHeader(mode, fps, compact = isLandscape, showFps = runResult == null) {
-                changeMode(if (mode == PreviewMode.INSPECTION) PreviewMode.COIN else PreviewMode.INSPECTION)
+            if (isDebugPreview && BuildConfig.DEBUG) {
+                DebugPreviewHeader(
+                    isCoinDemo = screen == GameScreen.DEBUG_COIN_DEMO,
+                    fps = fps,
+                    compact = isLandscape,
+                    onToggleCoin = {
+                        dispatchFlow(
+                            if (screen == GameScreen.DEBUG_RUNNER_PREVIEW) {
+                                GameFlowEvent.OPEN_DEBUG_COIN_DEMO
+                            } else {
+                                GameFlowEvent.OPEN_DEBUG_RUNNER_PREVIEW
+                            },
+                        )
+                    },
+                    onBack = { dispatchFlow(GameFlowEvent.BACK) },
+                )
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (!showSavedResultOnly) {
                     AndroidView(
-                        factory = { context ->
+                        factory = { viewContext ->
                             PreviewSurfaceView(
-                                context, lifecycle, activeClip,
+                                viewContext, lifecycle, activeClip,
                                 onFpsChanged = { fps = it },
                                 onActiveClipChanged = { activeClip = it },
                                 onObstacleHitChanged = { count, type ->
@@ -190,13 +269,14 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                                 onBestDistanceChanged = { best -> bestDistanceMeters = best },
                                 onCoinCountChanged = { count -> coinCount = count },
                                 onRunEnded = { result ->
-                                    if (mode == PreviewMode.TRACK) {
+                                    if (flow.screen == GameScreen.PLAYING) {
                                         swipeDetector.reset()
                                         distanceMeters = BestDistanceTracker.wholeMetersOf(result.distanceMeters)
                                         bestDistanceMeters = result.bestDistanceMeters
                                         coinCount = result.coinsCollected
                                         hasLiveResult = true
                                         runResult = result
+                                        dispatchFlow(GameFlowEvent.RUN_ENDED)
                                     }
                                 },
                             ).also { surfaceRef.view = it }
@@ -208,207 +288,444 @@ internal fun ModelPreviewScreen(lifecycle: Lifecycle) {
                         },
                         update = { surface ->
                             surfaceRef.view = surface
-                            when (mode) {
-                                PreviewMode.TRACK -> {
-                                    surface.showRun()
-                                    if (BuildConfig.DEBUG) {
-                                        surface.setDebugCollisionBoundsEnabled(debugBounds)
-                                    }
+                            when (screen) {
+                                GameScreen.START -> {
+                                    if (BuildConfig.DEBUG) surface.setDebugCollisionBoundsEnabled(false)
+                                    surface.showTrackMenu()
                                 }
-                                PreviewMode.INSPECTION -> {
-                                    if (BuildConfig.DEBUG) {
-                                        surface.setDebugCollisionBoundsEnabled(false)
-                                    }
+                                GameScreen.PLAYING -> {
+                                    surface.showRun(paused = false)
+                                    if (BuildConfig.DEBUG) surface.setDebugCollisionBoundsEnabled(debugBounds)
+                                }
+                                GameScreen.PAUSED -> {
+                                    surface.showRun(paused = true)
+                                    if (BuildConfig.DEBUG) surface.setDebugCollisionBoundsEnabled(debugBounds)
+                                }
+                                GameScreen.RESULTS -> {
+                                    surface.showRun(paused = true)
+                                    if (BuildConfig.DEBUG) surface.setDebugCollisionBoundsEnabled(debugBounds)
+                                }
+                                GameScreen.DEBUG_RUNNER_PREVIEW -> {
+                                    if (BuildConfig.DEBUG) surface.setDebugCollisionBoundsEnabled(false)
                                     surface.show(
-                                        PreviewModel.RIGGED_RUNNER, runnerYaw, requestedClip, clipRequest, PreviewSpeed.NORMAL,
+                                        PreviewModel.RIGGED_RUNNER,
+                                        runnerYaw,
+                                        requestedClip,
+                                        clipRequest,
+                                        PreviewSpeed.NORMAL,
                                     )
                                 }
-                                PreviewMode.COIN -> {
-                                    if (BuildConfig.DEBUG) {
-                                        surface.setDebugCollisionBoundsEnabled(false)
-                                    }
+                                GameScreen.DEBUG_COIN_DEMO -> {
+                                    if (BuildConfig.DEBUG) surface.setDebugCollisionBoundsEnabled(false)
                                     surface.show(
-                                        PreviewModel.COIN, 0f, RunnerClip.IDLE, 0, PreviewSpeed.NORMAL,
+                                        PreviewModel.COIN,
+                                        0f,
+                                        RunnerClip.IDLE,
+                                        0,
+                                        PreviewSpeed.NORMAL,
                                     )
                                 }
                             }
                         },
                     )
                 }
-                if (mode == PreviewMode.INSPECTION) {
-                    Box(
-                        Modifier
-                            .matchParentSize()
-                            .pointerInput(Unit) {
-                                detectHorizontalDragGestures { _, dragAmount ->
-                                    val angle = runnerYaw + 360f * dragAmount / size.width.coerceAtLeast(1)
-                                    runnerYaw = (angle % 360f + 360f) % 360f
-                                }
-                            }
-                            .pointerInput(Unit) {
-                                detectTapGestures(onDoubleTap = { selectClip(RunnerClip.BACKFLIP) })
-                            },
-                    )
-                } else if (mode == PreviewMode.TRACK && runResult == null) {
-                    Box(
-                        Modifier
-                            .matchParentSize()
-                            .pointerInteropFilter { event ->
-                                if (hitCount > 0 || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                                    swipeDetector.reset()
-                                    return@pointerInteropFilter false
-                                }
-                                when (event.actionMasked) {
-                                    MotionEvent.ACTION_DOWN -> {
-                                        val index = event.actionIndex
-                                        swipeDetector.onDown(
-                                            event.getPointerId(index).toLong(),
-                                            event.getX(index),
-                                            event.getY(index),
-                                        )
-                                        true
+
+                when (screen) {
+                    GameScreen.DEBUG_RUNNER_PREVIEW -> {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .pointerInput(Unit) {
+                                    detectHorizontalDragGestures { _, dragAmount ->
+                                        val angle = runnerYaw + 360f * dragAmount / size.width.coerceAtLeast(1)
+                                        runnerYaw = (angle % 360f + 360f) % 360f
                                     }
-                                    MotionEvent.ACTION_POINTER_DOWN -> true
-                                    MotionEvent.ACTION_MOVE -> {
-                                        for (index in 0 until event.pointerCount) {
-                                            swipeDetector.onMove(
+                                }
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onDoubleTap = { selectClip(RunnerClip.BACKFLIP) })
+                                },
+                        )
+                    }
+                    GameScreen.PLAYING -> {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .pointerInteropFilter { event ->
+                                    if (hitCount > 0 || !canResumeNow() || !flow.allowsGameplayInput) {
+                                        swipeDetector.reset()
+                                        return@pointerInteropFilter false
+                                    }
+                                    when (event.actionMasked) {
+                                        MotionEvent.ACTION_DOWN -> {
+                                            val index = event.actionIndex
+                                            swipeDetector.onDown(
                                                 event.getPointerId(index).toLong(),
                                                 event.getX(index),
                                                 event.getY(index),
-                                            )?.let { direction ->
-                                                surfaceRef.view?.dispatchSwipe(direction)
+                                            )
+                                            true
+                                        }
+                                        MotionEvent.ACTION_POINTER_DOWN -> true
+                                        MotionEvent.ACTION_MOVE -> {
+                                            for (index in 0 until event.pointerCount) {
+                                                swipeDetector.onMove(
+                                                    event.getPointerId(index).toLong(),
+                                                    event.getX(index),
+                                                    event.getY(index),
+                                                )?.let { direction ->
+                                                    surfaceRef.view?.dispatchSwipe(direction)
+                                                }
                                             }
+                                            true
                                         }
-                                        true
-                                    }
-                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                                        val index = event.actionIndex
-                                        val pointerId = event.getPointerId(index).toLong()
-                                        if ((event.flags and MotionEvent.FLAG_CANCELED) != 0) {
-                                            swipeDetector.onCancel(pointerId)
-                                        } else {
-                                            swipeDetector.onUp(pointerId, event.getX(index), event.getY(index))
-                                                ?.let { direction -> surfaceRef.view?.dispatchSwipe(direction) }
+                                        MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                                            val index = event.actionIndex
+                                            val pointerId = event.getPointerId(index).toLong()
+                                            if ((event.flags and MotionEvent.FLAG_CANCELED) != 0) {
+                                                swipeDetector.onCancel(pointerId)
+                                            } else {
+                                                swipeDetector.onUp(pointerId, event.getX(index), event.getY(index))
+                                                    ?.let { direction -> surfaceRef.view?.dispatchSwipe(direction) }
+                                            }
+                                            true
                                         }
-                                        true
+                                        MotionEvent.ACTION_CANCEL -> {
+                                            swipeDetector.reset()
+                                            true
+                                        }
+                                        else -> false
                                     }
-                                    MotionEvent.ACTION_CANCEL -> {
-                                        swipeDetector.reset()
-                                        true
-                                    }
-                                    else -> false
-                                }
-                            },
-                    )
-                }
-
-                if (mode == PreviewMode.TRACK && runResult == null) {
-                    DistanceHudBadge(
-                        distanceMeters = distanceMeters,
-                        bestDistanceMeters = bestDistanceMeters,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
-                    CoinHudBadge(
-                        count = coinCount,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
-                }
-
-                runResult?.let { result ->
-                    val alignment = when {
-                        showSavedResultOnly -> Alignment.Center
-                        isLandscape -> Alignment.BottomEnd
-                        else -> Alignment.BottomCenter
-                    }
-                    RunResultPanel(result, Modifier.align(alignment)) {
-                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                            (showSavedResultOnly || surfaceRef.view?.retryRun() == true)
+                                },
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            swipeDetector.reset()
-                            distanceMeters = 0L
-                            coinCount = 0
-                            runResult = null
-                            hasLiveResult = false
+                            DistanceHudBadge(
+                                distanceMeters = distanceMeters,
+                                bestDistanceMeters = bestDistanceMeters,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CoinHudBadge(count = coinCount)
+                                PauseHudButton(
+                                    onClick = {
+                                        swipeDetector.reset()
+                                        surfaceRef.view?.setGameplayPaused(true)
+                                        dispatchFlow(GameFlowEvent.PAUSE)
+                                    },
+                                )
+                            }
                         }
                     }
+                    GameScreen.START -> {
+                        StartMenuOverlay(
+                            bestDistanceMeters = bestDistanceMeters,
+                            compact = isLandscape,
+                            showDebugPreview = BuildConfig.DEBUG,
+                            onPlay = {
+                                if (canResumeNow() && surfaceRef.view?.startNewRun() == true) {
+                                    resetRunUiState()
+                                    dispatchFlow(GameFlowEvent.PLAY)
+                                }
+                            },
+                            onOpenDebugPreview = {
+                                dispatchFlow(GameFlowEvent.OPEN_DEBUG_RUNNER_PREVIEW)
+                            },
+                        )
+                    }
+                    GameScreen.PAUSED -> {
+                        PauseMenuOverlay(
+                            distanceMeters = distanceMeters,
+                            coinCount = coinCount,
+                            compact = isLandscape,
+                            onResume = {
+                                if (canResumeNow()) {
+                                    swipeDetector.reset()
+                                    surfaceRef.view?.setGameplayPaused(false)
+                                    dispatchFlow(GameFlowEvent.RESUME)
+                                }
+                            },
+                            onRestart = {
+                                if (canResumeNow() && surfaceRef.view?.startNewRun() == true) {
+                                    resetRunUiState()
+                                    dispatchFlow(GameFlowEvent.RESTART)
+                                }
+                            },
+                            onMenu = returnToMenu,
+                        )
+                    }
+                    GameScreen.RESULTS -> {
+                        runResult?.let { result ->
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(PreviewNavy.copy(alpha = if (showSavedResultOnly) 0f else 0.35f)),
+                            ) {
+                                val alignment = when {
+                                    showSavedResultOnly -> Alignment.Center
+                                    isLandscape -> Alignment.BottomEnd
+                                    else -> Alignment.BottomCenter
+                                }
+                                RunResultPanel(
+                                    result = result,
+                                    modifier = Modifier.align(alignment),
+                                    onRetry = {
+                                        if (canResumeNow() &&
+                                            (showSavedResultOnly || surfaceRef.view?.retryRun() == true)
+                                        ) {
+                                            resetRunUiState()
+                                            dispatchFlow(GameFlowEvent.RETRY)
+                                        }
+                                    },
+                                    onMenu = returnToMenu,
+                                )
+                            }
+                        }
+                    }
+                    GameScreen.DEBUG_COIN_DEMO -> Unit
                 }
             }
 
-            if (mode == PreviewMode.INSPECTION) {
+            if (BuildConfig.DEBUG && screen == GameScreen.DEBUG_RUNNER_PREVIEW) {
+                Text(
+                    text = stringResource(R.string.drag_and_double_tap_hint),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = if (isLandscape) 4.dp else 8.dp),
+                    color = SecondaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else if (BuildConfig.DEBUG && (screen == GameScreen.PLAYING || screen == GameScreen.PAUSED)) {
+                val hitText = lastHitType?.let { type ->
+                    stringResource(R.string.debug_hit_count_with_type, hitCount, stringResource(type.labelRes()))
+                } ?: stringResource(R.string.debug_hit_count, hitCount)
+                val fpsText = fps?.let { stringResource(R.string.fps_counter, it) }
+                    ?: stringResource(R.string.fps_pending)
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(
-                        start = 24.dp, end = 20.dp, top = 4.dp, bottom = if (isLandscape) 0.dp else 8.dp,
-                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 16.dp, top = 4.dp, bottom = if (isLandscape) 2.dp else 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.drag_and_double_tap_hint),
+                        text = "$fpsText · $hitText",
                         modifier = Modifier.weight(1f).padding(end = 12.dp),
-                        color = SecondaryText,
-                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hitCount > 0) Accent else SecondaryText,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
                     )
-                    Button(
-                        onClick = { changeMode(PreviewMode.TRACK) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
+                    OutlinedButton(
+                        onClick = { debugBounds = !debugBounds },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
                     ) {
-                        Text(stringResource(R.string.run_track))
+                        Text(
+                            text = stringResource(
+                                if (debugBounds) R.string.debug_hide_bounds else R.string.debug_show_bounds,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
-            } else if (mode == PreviewMode.TRACK && !showSavedResultOnly) {
-                if (BuildConfig.DEBUG) {
-                    val hitText = lastHitType?.let { type ->
-                        stringResource(R.string.debug_hit_count_with_type, hitCount, stringResource(type.labelRes()))
-                    } ?: stringResource(R.string.debug_hit_count, hitCount)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(
-                            start = 24.dp, end = 20.dp, top = 4.dp, bottom = if (isLandscape) 0.dp else 8.dp,
-                        ),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                            if (runResult == null) {
-                                Text(
-                                    text = stringResource(R.string.track_controls_hint),
-                                    color = SecondaryText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            Text(
-                                text = hitText,
-                                modifier = Modifier.padding(top = 2.dp),
-                                color = if (hitCount > 0) Accent else SecondaryText,
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { debugBounds = !debugBounds },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
-                        ) {
-                            Text(
-                                stringResource(
-                                    if (debugBounds) R.string.debug_hide_bounds else R.string.debug_show_bounds,
-                                ),
-                            )
-                        }
-                    }
-                } else if (runResult == null) {
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartMenuOverlay(
+    bestDistanceMeters: Long,
+    compact: Boolean,
+    showDebugPreview: Boolean,
+    onPlay: () -> Unit,
+    onOpenDebugPreview: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PreviewNavy.copy(alpha = 0.44f)),
+    ) {
+        Surface(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 24.dp, vertical = 12.dp)
+                .widthIn(max = 360.dp)
+                .fillMaxWidth(),
+            color = PreviewNavy.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(24.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = if (compact) 16.dp else 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    modifier = Modifier.semantics { heading() },
+                    color = PreviewText,
+                    fontWeight = FontWeight.Bold,
+                    style = if (compact) {
+                        MaterialTheme.typography.headlineSmall
+                    } else {
+                        MaterialTheme.typography.headlineMedium
+                    },
+                )
+                if (bestDistanceMeters > 0L) {
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        text = stringResource(R.string.track_controls_hint),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                start = 24.dp, end = 20.dp, top = 4.dp, bottom = if (isLandscape) 0.dp else 8.dp,
-                            ),
-                        color = SecondaryText,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = stringResource(R.string.best_distance_hud, bestDistanceMeters),
+                        color = CoinGold,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
+                GestureGuideRow(stringResource(R.string.gesture_guide_lanes))
+                GestureGuideRow(stringResource(R.string.gesture_guide_jump))
+                GestureGuideRow(stringResource(R.string.gesture_guide_slide))
+                Spacer(Modifier.height(if (compact) 12.dp else 20.dp))
+                Button(
+                    onClick = onPlay,
+                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
+                ) {
+                    Text(
+                        text = stringResource(R.string.play_game),
+                        style = MaterialTheme.typography.titleMedium,
                     )
                 }
             }
+        }
+        if (showDebugPreview) {
+            TextButton(
+                onClick = onOpenDebugPreview,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = SecondaryText),
+            ) {
+                Text(
+                    text = stringResource(R.string.debug_preview_button),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GestureGuideRow(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.padding(vertical = 2.dp),
+        color = SecondaryText,
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+@Composable
+private fun PauseMenuOverlay(
+    distanceMeters: Long,
+    coinCount: Int,
+    compact: Boolean,
+    onResume: () -> Unit,
+    onRestart: () -> Unit,
+    onMenu: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PreviewNavy.copy(alpha = 0.58f)),
+    ) {
+        Surface(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 24.dp, vertical = 12.dp)
+                .widthIn(max = 320.dp)
+                .fillMaxWidth()
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            color = PreviewNavy.copy(alpha = 0.94f),
+            shape = RoundedCornerShape(20.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = if (compact) 16.dp else 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = stringResource(R.string.paused_title),
+                    modifier = Modifier.semantics { heading() },
+                    color = PreviewText,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.pause_stats_summary, distanceMeters, coinCount),
+                    color = CoinGold,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(if (compact) 12.dp else 18.dp))
+                Button(
+                    onClick = onResume,
+                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
+                ) {
+                    Text(stringResource(R.string.resume_game))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onRestart,
+                        modifier = Modifier.weight(1f).sizeIn(minHeight = 44.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                    ) {
+                        Text(stringResource(R.string.restart_run))
+                    }
+                    OutlinedButton(
+                        onClick = onMenu,
+                        modifier = Modifier.weight(1f).sizeIn(minHeight = 44.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SecondaryText),
+                    ) {
+                        Text(stringResource(R.string.main_menu))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PauseHudButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val description = stringResource(R.string.pause_game)
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+            .semantics { contentDescription = description },
+        color = PreviewNavy.copy(alpha = 0.82f),
+        shape = CircleShape,
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Text(
+                text = stringResource(R.string.pause_symbol),
+                color = PreviewText,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium,
+            )
         }
     }
 }
@@ -471,100 +788,119 @@ private fun CoinHudBadge(count: Int, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun RunResultPanel(result: RunResult, modifier: Modifier = Modifier, onRetry: () -> Unit) {
+private fun RunResultPanel(
+    result: RunResult,
+    modifier: Modifier = Modifier,
+    onRetry: () -> Unit,
+    onMenu: () -> Unit,
+) {
     Surface(
         modifier = modifier
-            .padding(horizontal = 24.dp, vertical = 12.dp)
+            .padding(horizontal = 24.dp, vertical = 16.dp)
             .widthIn(max = 380.dp)
             .fillMaxWidth()
             .semantics { liveRegion = LiveRegionMode.Polite },
         color = PreviewNavy.copy(alpha = 0.94f),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
     ) {
-        Row(
-            Modifier.padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(
-                    text = stringResource(R.string.run_ended),
-                    modifier = Modifier.semantics { heading() },
-                    color = PreviewText,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = stringResource(
-                        R.string.run_result_summary,
-                        BestDistanceTracker.wholeMetersOf(result.distanceMeters),
-                        result.coinsCollected,
-                        stringResource(result.obstacleType.labelRes()),
-                    ),
-                    color = SecondaryText,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = if (result.isNewBest) {
-                        stringResource(R.string.run_result_new_best, result.bestDistanceMeters)
-                    } else {
-                        stringResource(R.string.run_result_best, result.bestDistanceMeters)
-                    },
-                    color = if (result.isNewBest) CoinGold else Accent,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-            Button(
-                onClick = onRetry,
-                colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+            Text(
+                text = stringResource(R.string.run_ended),
+                modifier = Modifier.semantics { heading() },
+                color = PreviewText,
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(
+                    R.string.run_result_summary,
+                    BestDistanceTracker.wholeMetersOf(result.distanceMeters),
+                    result.coinsCollected,
+                    stringResource(result.obstacleType.labelRes()),
+                ),
+                color = SecondaryText,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (result.isNewBest) {
+                    stringResource(R.string.run_result_new_best, result.bestDistanceMeters)
+                } else {
+                    stringResource(R.string.run_result_best, result.bestDistanceMeters)
+                },
+                color = if (result.isNewBest) CoinGold else Accent,
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(stringResource(R.string.retry_run))
+                OutlinedButton(
+                    onClick = onMenu,
+                    modifier = Modifier.weight(1f).sizeIn(minHeight = 46.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SecondaryText),
+                ) {
+                    Text(stringResource(R.string.main_menu))
+                }
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.weight(1f).sizeIn(minHeight = 46.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
+                ) {
+                    Text(stringResource(R.string.retry_run))
+                }
             }
         }
     }
 }
 
 @Composable
-private fun PreviewHeader(
-    mode: PreviewMode,
+private fun DebugPreviewHeader(
+    isCoinDemo: Boolean,
     fps: Int?,
     compact: Boolean,
-    showFps: Boolean,
-    onNavigate: () -> Unit,
+    onToggleCoin: () -> Unit,
+    onBack: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                start = 24.dp,
-                top = if (compact) 0.dp else 12.dp,
-                end = 20.dp,
-                bottom = if (compact) 0.dp else 8.dp,
+                start = 20.dp,
+                top = if (compact) 0.dp else 10.dp,
+                end = 16.dp,
+                bottom = if (compact) 0.dp else 6.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
-                text = stringResource(mode.title),
+                text = stringResource(if (isCoinDemo) R.string.coin_demo else R.string.runner_preview),
                 color = PreviewText,
                 style = MaterialTheme.typography.headlineSmall,
             )
-            if (showFps) {
-                Text(
-                    text = fps?.let { stringResource(R.string.fps_counter, it) }
-                        ?: stringResource(R.string.fps_pending),
-                    modifier = Modifier.padding(top = 4.dp),
-                    color = SecondaryText,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
+            Text(
+                text = fps?.let { stringResource(R.string.fps_counter, it) }
+                    ?: stringResource(R.string.fps_pending),
+                modifier = Modifier.padding(top = 2.dp),
+                color = SecondaryText,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
-        if (mode == PreviewMode.TRACK || BuildConfig.DEBUG) {
-            OutlinedButton(
-                onClick = onNavigate,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
-            ) {
-                Text(stringResource(if (mode == PreviewMode.INSPECTION) R.string.coin_demo else R.string.view_runner))
-            }
+        OutlinedButton(
+            onClick = onToggleCoin,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+        ) {
+            Text(stringResource(if (isCoinDemo) R.string.view_runner else R.string.coin_demo))
+        }
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(
+            onClick = onBack,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = SecondaryText),
+        ) {
+            Text(stringResource(R.string.back_to_menu))
         }
     }
 }
@@ -616,7 +952,13 @@ private class PreviewSurfaceView(
     fun show(model: PreviewModel, yaw: Float, clip: RunnerClip, clipRequest: Int, speed: PreviewSpeed) =
         renderer.show(model, yaw, clip, clipRequest, speed)
 
-    fun showRun() = renderer.showRun()
+    fun showTrackMenu() = renderer.showTrackMenu()
+
+    fun showRun(paused: Boolean = false) = renderer.showRun(paused)
+
+    fun startNewRun(): Boolean = renderer.startNewRun()
+
+    fun setGameplayPaused(paused: Boolean) = renderer.setGameplayPaused(paused)
 
     fun retryRun(): Boolean = renderer.retryRun()
 

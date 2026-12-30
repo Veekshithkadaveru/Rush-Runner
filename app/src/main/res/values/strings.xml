@@ -1,5 +1,18 @@
 <resources>
     <string name="app_name">Rush Runner</string>
+    <string name="play_game">Play</string>
+    <string name="pause_game">Pause</string>
+    <string name="pause_symbol">Ⅱ</string>
+    <string name="paused_title">Paused</string>
+    <string name="resume_game">Resume</string>
+    <string name="restart_run">Restart</string>
+    <string name="main_menu">Menu</string>
+    <string name="pause_stats_summary">%1$d m · ⚡ %2$d</string>
+    <string name="gesture_guide_lanes">Swipe ← / → to switch lanes</string>
+    <string name="gesture_guide_jump">Swipe ↑ to jump hurdles</string>
+    <string name="gesture_guide_slide">Swipe ↓ to slide under bars</string>
+    <string name="debug_preview_button">Debug preview</string>
+    <string name="back_to_menu">Back</string>
     <string name="runner_preview">Runner preview</string>
     <string name="coin_demo">Coin demo</string>
     <string name="view_runner">View runner</string>
