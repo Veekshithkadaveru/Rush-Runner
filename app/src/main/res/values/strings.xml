@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">Rush Runner</string>
+    <string name="title_rush">RUSH</string>
+    <string name="title_runner">RUNNER</string>
     <string name="play_game">Play</string>
     <string name="pause_game">Pause</string>
     <string name="pause_symbol">Ⅱ</string>
@@ -15,6 +17,15 @@
     <string name="sound_off">Sound: Off</string>
     <string name="vibration_on">Vibration: On</string>
     <string name="vibration_off">Vibration: Off</string>
+    <string name="gesture_pill_lanes">Lanes</string>
+    <string name="gesture_pill_jump">Jump</string>
+    <string name="gesture_pill_slide">Slide</string>
+    <string name="stat_distance">Distance</string>
+    <string name="stat_coins">Coins</string>
+    <string name="stat_best">Best</string>
+    <string name="stat_obstacle">Hit</string>
+    <string name="new_best_badge">New best!</string>
+    <string name="best_distance_upper">Best %1$d m</string>
     <string name="debug_preview_button">Debug preview</string>
     <string name="back_to_menu">Back</string>
     <string name="runner_preview">Runner preview</string>

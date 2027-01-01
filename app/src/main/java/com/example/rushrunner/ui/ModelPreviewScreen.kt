@@ -8,8 +8,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -53,6 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,6 +69,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -68,6 +77,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -665,95 +675,106 @@ private fun StartMenuOverlay(
     onPlay: () -> Unit,
     onOpenDebugPreview: () -> Unit,
 ) {
+    // Open-window vertical gradient keeps the sunlit city street & runner clearly visible in the middle.
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(PreviewNavy.copy(alpha = 0.44f)),
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to ArcadeColors.DeepNavy.copy(alpha = 0.56f),
+                        0.32f to ArcadeColors.DeepNavy.copy(alpha = 0.14f),
+                        0.60f to ArcadeColors.DeepNavy.copy(alpha = 0.14f),
+                        1.0f to ArcadeColors.DeepNavy.copy(alpha = 0.72f),
+                    ),
+                ),
+            ),
     ) {
-        Surface(
+        Column(
             modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 24.dp, vertical = 12.dp)
-                .widthIn(max = 360.dp)
-                .fillMaxWidth(),
-            color = PreviewNavy.copy(alpha = 0.88f),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = if (compact) 12.dp else 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = if (compact) 16.dp else 24.dp),
+                modifier = Modifier.padding(top = if (compact) 2.dp else 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    modifier = Modifier.semantics { heading() },
-                    color = PreviewText,
-                    fontWeight = FontWeight.Bold,
-                    style = if (compact) {
-                        MaterialTheme.typography.headlineSmall
-                    } else {
-                        MaterialTheme.typography.headlineMedium
-                    },
-                )
+                ArcadeTitleLogo(compact = compact)
                 if (bestDistanceMeters > 0L) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.best_distance_hud, bestDistanceMeters),
-                        color = CoinGold,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelLarge,
+                    Spacer(Modifier.height(if (compact) 6.dp else 12.dp))
+                    BestDistanceTrophyPill(bestDistanceMeters = bestDistanceMeters)
+                }
+            }
+
+            Spacer(Modifier.height(if (compact) 8.dp else 24.dp))
+
+            Column(
+                modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    GestureHintPill(
+                        kind = GestureIconKind.LANES,
+                        label = stringResource(R.string.gesture_pill_lanes),
+                        modifier = Modifier.weight(1f),
+                    )
+                    GestureHintPill(
+                        kind = GestureIconKind.JUMP,
+                        label = stringResource(R.string.gesture_pill_jump),
+                        modifier = Modifier.weight(1f),
+                    )
+                    GestureHintPill(
+                        kind = GestureIconKind.SLIDE,
+                        label = stringResource(R.string.gesture_pill_slide),
+                        modifier = Modifier.weight(1f),
                     )
                 }
-                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
-                GestureGuideRow(stringResource(R.string.gesture_guide_lanes))
-                GestureGuideRow(stringResource(R.string.gesture_guide_jump))
-                GestureGuideRow(stringResource(R.string.gesture_guide_slide))
-                Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
+                Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
                 FeedbackSettingsRow(
                     soundEnabled = soundEnabled,
                     vibrationEnabled = vibrationEnabled,
                     onToggleSound = onToggleSound,
                     onToggleVibration = onToggleVibration,
                 )
-                Spacer(Modifier.height(if (compact) 12.dp else 18.dp))
-                Button(
+                Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
+                ArcadeActionButton(
+                    text = stringResource(R.string.play_game),
+                    style = ArcadeButtonStyle.PRIMARY_PLAY,
                     onClick = onPlay,
-                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
-                ) {
-                    Text(
-                        text = stringResource(R.string.play_game),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = if (compact) 48.dp else 56.dp,
+                    fontSize = if (compact) 18.sp else 20.sp,
+                    leadingIcon = { PlayTriangleIcon(modifier = Modifier.size(18.dp)) },
+                )
+                if (showDebugPreview) {
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = onOpenDebugPreview,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = ArcadeColors.TextSecondary.copy(alpha = 0.85f),
+                            ),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.debug_preview_button),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
                 }
             }
         }
-        if (showDebugPreview) {
-            TextButton(
-                onClick = onOpenDebugPreview,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                colors = ButtonDefaults.textButtonColors(contentColor = SecondaryText),
-            ) {
-                Text(
-                    text = stringResource(R.string.debug_preview_button),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        }
     }
-}
-
-@Composable
-private fun GestureGuideRow(text: String) {
-    Text(
-        text = text,
-        modifier = Modifier.padding(vertical = 2.dp),
-        color = SecondaryText,
-        style = MaterialTheme.typography.bodySmall,
-    )
 }
 
 @Composable
@@ -772,71 +793,90 @@ private fun PauseMenuOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(PreviewNavy.copy(alpha = 0.58f)),
+            .background(ArcadeColors.DeepNavy.copy(alpha = 0.64f)),
+        contentAlignment = Alignment.Center,
     ) {
-        Surface(
+        ArcadeGlassPanel(
             modifier = Modifier
-                .align(Alignment.Center)
                 .padding(horizontal = 24.dp, vertical = 12.dp)
-                .widthIn(max = 320.dp)
+                .widthIn(max = 340.dp)
                 .fillMaxWidth()
                 .semantics { liveRegion = LiveRegionMode.Polite },
-            color = PreviewNavy.copy(alpha = 0.94f),
-            shape = RoundedCornerShape(20.dp),
+            accentBorder = ArcadeColors.MintMain.copy(alpha = 0.68f),
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = if (compact) 16.dp else 22.dp),
+                    .padding(horizontal = 22.dp, vertical = if (compact) 16.dp else 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(
-                    text = stringResource(R.string.paused_title),
+                ArcadeStrokedText(
+                    text = stringResource(R.string.paused_title).uppercase(),
+                    fillBrush = Brush.verticalGradient(listOf(Color.White, ArcadeColors.MintLight)),
+                    strokeColor = ArcadeColors.DeepNavy,
+                    fontSize = if (compact) 26.sp else 30.sp,
+                    strokeWidthPx = 9f,
+                    shadowOffset = 3.dp,
+                    letterSpacing = 2.5.sp,
                     modifier = Modifier.semantics { heading() },
-                    color = PreviewText,
-                    style = MaterialTheme.typography.headlineSmall,
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = stringResource(R.string.pause_stats_summary, distanceMeters, coinCount),
-                    color = CoinGold,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+                Spacer(Modifier.height(if (compact) 12.dp else 16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ArcadeStatTile(
+                        label = stringResource(R.string.stat_distance),
+                        value = stringResource(R.string.distance_hud_value, distanceMeters),
+                        valueColor = ArcadeColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ArcadeStatTile(
+                        label = stringResource(R.string.stat_coins),
+                        value = coinCount.toString(),
+                        valueColor = ArcadeColors.GoldLight,
+                        accentColor = ArcadeColors.GoldMain.copy(alpha = 0.45f),
+                        icon = { LightningCoinIcon(modifier = Modifier.size(13.dp)) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
                 FeedbackSettingsRow(
                     soundEnabled = soundEnabled,
                     vibrationEnabled = vibrationEnabled,
                     onToggleSound = onToggleSound,
                     onToggleVibration = onToggleVibration,
                 )
-                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
-                Button(
+                Spacer(Modifier.height(if (compact) 12.dp else 18.dp))
+                ArcadeActionButton(
+                    text = stringResource(R.string.resume_game),
+                    style = ArcadeButtonStyle.PRIMARY_MINT,
                     onClick = onResume,
-                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
-                ) {
-                    Text(stringResource(R.string.resume_game))
-                }
-                Spacer(Modifier.height(8.dp))
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = if (compact) 46.dp else 52.dp,
+                    leadingIcon = { PlayTriangleIcon(tint = ArcadeColors.DeepNavy, modifier = Modifier.size(15.dp)) },
+                )
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedButton(
+                    ArcadeActionButton(
+                        text = stringResource(R.string.restart_run),
+                        style = ArcadeButtonStyle.SECONDARY_AMBER,
                         onClick = onRestart,
-                        modifier = Modifier.weight(1f).sizeIn(minHeight = 44.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
-                    ) {
-                        Text(stringResource(R.string.restart_run))
-                    }
-                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        minHeight = 44.dp,
+                        fontSize = 13.sp,
+                    )
+                    ArcadeActionButton(
+                        text = stringResource(R.string.main_menu),
+                        style = ArcadeButtonStyle.SECONDARY_SLATE,
                         onClick = onMenu,
-                        modifier = Modifier.weight(1f).sizeIn(minHeight = 44.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SecondaryText),
-                    ) {
-                        Text(stringResource(R.string.main_menu))
-                    }
+                        modifier = Modifier.weight(1f),
+                        minHeight = 44.dp,
+                        fontSize = 13.sp,
+                    )
                 }
             }
         }
@@ -846,22 +886,40 @@ private fun PauseMenuOverlay(
 @Composable
 private fun PauseHudButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val description = stringResource(R.string.pause_game)
-    Surface(
-        onClick = onClick,
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale = if (pressed) 0.92f else 1f
+    Box(
         modifier = modifier
-            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
-            .semantics { contentDescription = description },
-        color = PreviewNavy.copy(alpha = 0.82f),
-        shape = CircleShape,
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Text(
-                text = stringResource(R.string.pause_symbol),
-                color = PreviewText,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleMedium,
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .shadow(elevation = 6.dp, shape = CircleShape)
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(ArcadeColors.SlateBevel)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
             )
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = 3.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(listOf(Color(0xEE1D3358), Color(0xEE0C1830))),
+                )
+                .border(BorderStroke(1.5.dp, ArcadeColors.MintMain.copy(alpha = 0.72f)), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            PauseBarsIcon(tint = ArcadeColors.TextPrimary, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -877,33 +935,74 @@ private fun FeedbackSettingsRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        OutlinedButton(
+        ArcadeToggleChip(
+            label = stringResource(if (soundEnabled) R.string.sound_on else R.string.sound_off),
+            enabled = soundEnabled,
             onClick = onToggleSound,
-            modifier = Modifier.weight(1f).sizeIn(minHeight = 40.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            border = BorderStroke(1.dp, if (soundEnabled) Accent.copy(alpha = 0.7f) else SecondaryText.copy(alpha = 0.4f)),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = if (soundEnabled) Accent else SecondaryText),
-        ) {
-            Text(
-                text = stringResource(if (soundEnabled) R.string.sound_on else R.string.sound_off),
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
-        OutlinedButton(
+            modifier = Modifier.weight(1f),
+        )
+        ArcadeToggleChip(
+            label = stringResource(if (vibrationEnabled) R.string.vibration_on else R.string.vibration_off),
+            enabled = vibrationEnabled,
             onClick = onToggleVibration,
-            modifier = Modifier.weight(1f).sizeIn(minHeight = 40.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            border = BorderStroke(
-                1.dp,
-                if (vibrationEnabled) Accent.copy(alpha = 0.7f) else SecondaryText.copy(alpha = 0.4f),
-            ),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = if (vibrationEnabled) Accent else SecondaryText,
-            ),
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun ArcadeToggleChip(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale = if (pressed) 0.95f else 1f
+    val shape = RoundedCornerShape(12.dp)
+    val borderColor = if (enabled) ArcadeColors.MintMain.copy(alpha = 0.78f) else ArcadeColors.HudBorder.copy(alpha = 0.45f)
+    val bgTop = if (enabled) Color(0xDD143449) else Color(0xCC0D182D)
+    val bgBottom = if (enabled) Color(0xDD0B2133) else Color(0xCC081020)
+    val dotColor = if (enabled) ArcadeColors.MintLight else ArcadeColors.TextSecondary.copy(alpha = 0.45f)
+    val textColor = if (enabled) ArcadeColors.MintLight else ArcadeColors.TextSecondary
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .sizeIn(minHeight = 40.dp)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
+            .border(BorderStroke(1.2.dp, borderColor), shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Switch,
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
             Text(
-                text = stringResource(if (vibrationEnabled) R.string.vibration_on else R.string.vibration_off),
-                style = MaterialTheme.typography.labelSmall,
+                text = label.uppercase(),
+                color = textColor,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.7.sp,
+                maxLines = 1,
             )
         }
     }
@@ -921,6 +1020,7 @@ private fun DistanceHudBadge(
     } else {
         stringResource(R.string.distance_hud_description, distanceMeters)
     }
+    val shape = RoundedCornerShape(16.dp)
     Surface(
         modifier = modifier
             .graphicsLayer {
@@ -928,27 +1028,41 @@ private fun DistanceHudBadge(
                 scaleX = scale
                 scaleY = scale
             }
-            .semantics {
-                contentDescription = description
-            },
-        color = PreviewNavy.copy(alpha = 0.82f),
-        border = if (pulse > 0f) BorderStroke(1.dp, Accent.copy(alpha = pulse * 0.85f)) else null,
-        shape = RoundedCornerShape(14.dp),
+            .shadow(elevation = 6.dp, shape = shape)
+            .border(
+                BorderStroke(
+                    width = if (pulse > 0f) 2.dp else 1.5.dp,
+                    color = if (pulse > 0f) ArcadeColors.MintLight else ArcadeColors.MintMain.copy(alpha = 0.58f),
+                ),
+                shape,
+            )
+            .semantics { contentDescription = description },
+        color = ArcadeColors.HudBackdrop,
+        shape = shape,
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
             Text(
                 text = stringResource(R.string.distance_hud_value, distanceMeters),
-                color = PreviewText,
+                color = ArcadeColors.TextPrimary,
                 fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Black,
+                fontSize = 18.sp,
             )
             if (bestDistanceMeters > 0L) {
-                Text(
-                    text = stringResource(R.string.best_distance_hud, bestDistanceMeters),
-                    color = Accent,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TrophyIcon(tint = ArcadeColors.GoldMain, modifier = Modifier.size(11.dp))
+                    Text(
+                        text = stringResource(R.string.best_distance_upper, bestDistanceMeters),
+                        color = ArcadeColors.MintLight,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.4.sp,
+                    )
+                }
             }
         }
     }
@@ -961,6 +1075,7 @@ private fun CoinHudBadge(
     modifier: Modifier = Modifier,
 ) {
     val description = stringResource(R.string.coin_hud_description, count)
+    val shape = RoundedCornerShape(999.dp)
     Surface(
         modifier = modifier
             .graphicsLayer {
@@ -968,20 +1083,32 @@ private fun CoinHudBadge(
                 scaleX = scale
                 scaleY = scale
             }
-            .semantics {
-                contentDescription = description
-            },
-        color = PreviewNavy.copy(alpha = 0.82f),
-        border = if (pulse > 0f) BorderStroke(1.5.dp, CoinGold.copy(alpha = pulse)) else null,
-        shape = RoundedCornerShape(999.dp),
+            .shadow(elevation = 6.dp, shape = shape)
+            .border(
+                BorderStroke(
+                    width = if (pulse > 0f) 2.dp else 1.5.dp,
+                    color = if (pulse > 0f) ArcadeColors.GoldLight else ArcadeColors.GoldMain.copy(alpha = 0.80f),
+                ),
+                shape,
+            )
+            .semantics { contentDescription = description },
+        color = ArcadeColors.HudBackdrop,
+        shape = shape,
     ) {
-        Text(
-            text = stringResource(R.string.coin_hud_count, count),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-            color = CoinGold,
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.titleMedium,
-        )
+        Row(
+            modifier = Modifier.padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            LightningCoinIcon(modifier = Modifier.size(22.dp))
+            Text(
+                text = count.toString(),
+                color = ArcadeColors.GoldLight,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Black,
+                fontSize = 18.sp,
+            )
+        }
     }
 }
 
@@ -992,62 +1119,135 @@ private fun RunResultPanel(
     onRetry: () -> Unit,
     onMenu: () -> Unit,
 ) {
-    Surface(
+    val accentColor = if (result.isNewBest) ArcadeColors.GoldMain else ArcadeColors.MintMain.copy(alpha = 0.65f)
+    val headerBrush = if (result.isNewBest) {
+        Brush.verticalGradient(listOf(ArcadeColors.GoldLight, ArcadeColors.GoldMain, ArcadeColors.OrangeMain))
+    } else {
+        Brush.verticalGradient(listOf(Color.White, ArcadeColors.TextSecondary))
+    }
+    ArcadeGlassPanel(
         modifier = modifier
-            .padding(horizontal = 24.dp, vertical = 16.dp)
-            .widthIn(max = 380.dp)
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .widthIn(max = 400.dp)
             .fillMaxWidth()
             .semantics { liveRegion = LiveRegionMode.Polite },
-        color = PreviewNavy.copy(alpha = 0.94f),
-        shape = RoundedCornerShape(20.dp),
+        accentBorder = accentColor,
     ) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-            Text(
-                text = stringResource(R.string.run_ended),
-                modifier = Modifier.semantics { heading() },
-                color = PreviewText,
-                style = MaterialTheme.typography.titleLarge,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = stringResource(
-                    R.string.run_result_summary,
-                    BestDistanceTracker.wholeMetersOf(result.distanceMeters),
-                    result.coinsCollected,
-                    stringResource(result.obstacleType.labelRes()),
-                ),
-                color = SecondaryText,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (result.isNewBest) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ArcadeColors.GoldMain.copy(alpha = 0.18f))
+                        .border(BorderStroke(1.dp, ArcadeColors.GoldMain.copy(alpha = 0.85f)), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    TrophyIcon(tint = ArcadeColors.GoldLight, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = stringResource(R.string.run_ended).uppercase(),
+                        color = ArcadeColors.GoldLight,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.sp,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            ArcadeStrokedText(
                 text = if (result.isNewBest) {
-                    stringResource(R.string.run_result_new_best, result.bestDistanceMeters)
+                    stringResource(R.string.new_best_badge).uppercase()
                 } else {
-                    stringResource(R.string.run_result_best, result.bestDistanceMeters)
+                    stringResource(R.string.run_ended).uppercase()
                 },
-                color = if (result.isNewBest) CoinGold else Accent,
-                style = MaterialTheme.typography.labelLarge,
+                fillBrush = headerBrush,
+                strokeColor = ArcadeColors.DeepNavy,
+                fontSize = 28.sp,
+                strokeWidthPx = 9f,
+                shadowOffset = 3.dp,
+                letterSpacing = 2.sp,
+                modifier = Modifier.semantics { heading() },
             )
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedButton(
+                ArcadeStatTile(
+                    label = stringResource(R.string.stat_distance),
+                    value = stringResource(R.string.distance_hud_value, BestDistanceTracker.wholeMetersOf(result.distanceMeters)),
+                    valueColor = ArcadeColors.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                ArcadeStatTile(
+                    label = stringResource(R.string.stat_coins),
+                    value = result.coinsCollected.toString(),
+                    valueColor = ArcadeColors.GoldLight,
+                    accentColor = ArcadeColors.GoldMain.copy(alpha = 0.45f),
+                    icon = { LightningCoinIcon(modifier = Modifier.size(13.dp)) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ArcadeStatTile(
+                    label = stringResource(R.string.stat_best),
+                    value = stringResource(R.string.distance_hud_value, result.bestDistanceMeters),
+                    valueColor = if (result.isNewBest) ArcadeColors.GoldLight else ArcadeColors.MintLight,
+                    accentColor = if (result.isNewBest) ArcadeColors.GoldMain.copy(alpha = 0.85f) else ArcadeColors.TileBorder,
+                    icon = {
+                        TrophyIcon(
+                            tint = if (result.isNewBest) ArcadeColors.GoldLight else ArcadeColors.MintLight,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                ArcadeStatTile(
+                    label = stringResource(R.string.stat_obstacle),
+                    value = stringResource(result.obstacleType.labelRes()),
+                    valueColor = ArcadeColors.HazardCoral,
+                    accentColor = ArcadeColors.HazardCoral.copy(alpha = 0.45f),
+                    icon = { HazardTriangleIcon(modifier = Modifier.size(12.dp)) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ArcadeActionButton(
+                    text = stringResource(R.string.main_menu),
+                    style = ArcadeButtonStyle.SECONDARY_SLATE,
                     onClick = onMenu,
-                    modifier = Modifier.weight(1f).sizeIn(minHeight = 46.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SecondaryText),
-                ) {
-                    Text(stringResource(R.string.main_menu))
-                }
-                Button(
+                    modifier = Modifier.weight(1f),
+                    minHeight = 48.dp,
+                    fontSize = 14.sp,
+                )
+                ArcadeActionButton(
+                    text = stringResource(R.string.retry_run),
+                    style = if (result.isNewBest) ArcadeButtonStyle.PRIMARY_GOLD else ArcadeButtonStyle.PRIMARY_MINT,
                     onClick = onRetry,
-                    modifier = Modifier.weight(1f).sizeIn(minHeight = 46.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = PreviewNavy),
-                ) {
-                    Text(stringResource(R.string.retry_run))
-                }
+                    modifier = Modifier.weight(1.25f),
+                    minHeight = 48.dp,
+                    fontSize = 15.sp,
+                    leadingIcon = {
+                        PlayTriangleIcon(
+                            tint = if (result.isNewBest) Color(0xFF231300) else ArcadeColors.DeepNavy,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    },
+                )
             }
         }
     }
