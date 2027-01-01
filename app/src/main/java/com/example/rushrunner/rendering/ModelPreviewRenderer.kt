@@ -107,6 +107,9 @@ internal class ModelPreviewRenderer(
     private var collisionDebugOverlay: CollisionDebugOverlay? = null
     private var trackAnimation: RunnerPosePlayer? = null
     private var showingTrack = false
+    private var showingMenuAtStart = false
+    private var gameplayPaused = false
+    private var renderStaticFrameOnce = false
     private var trackTransformsDirty = false
     private var resultReady = false
     private var debugBoundsEnabled = false
@@ -169,6 +172,9 @@ internal class ModelPreviewRenderer(
                     view.viewport = Viewport(0, 0, width, height)
                     viewportAspect = width.toDouble() / height
                     fitCamera()
+                    if (showingTrack && (gameplayPaused || resultReady)) {
+                        renderStaticFrameOnce = true
+                    }
                     postFrame()
                 }
 
@@ -188,6 +194,9 @@ internal class ModelPreviewRenderer(
         if (sceneChanged) {
             val next = showModel(model)
             if (showingTrack) {
+                showingMenuAtStart = false
+                gameplayPaused = false
+                renderStaticFrameOnce = false
                 collisionDebugOverlay?.hide()
                 trackCoins?.hide()
                 trackObstacles?.hide()
@@ -217,8 +226,37 @@ internal class ModelPreviewRenderer(
         if (sceneChanged) restartFrames()
     }
 
-    fun showRun() {
-        if (closed || showingTrack) return
+    fun showTrackMenu() {
+        if (closed) return
+        val enteredTrack = !showingTrack
+        ensureTrackScene()
+        if (!enteredTrack && showingMenuAtStart) return
+        showingMenuAtStart = true
+        gameplayPaused = true
+        resetRun(startClip = RunnerClip.IDLE, paused = true)
+        renderStaticFrameOnce = true
+        postFrame()
+    }
+
+    fun showRun(paused: Boolean = false) {
+        if (closed) return
+        if (showingTrack) {
+            showingMenuAtStart = false
+            setGameplayPaused(paused)
+            return
+        }
+        showingMenuAtStart = false
+        ensureTrackScene()
+        gameplayPaused = paused
+        resetRun(startClip = if (paused) RunnerClip.IDLE else RunnerClip.RUN, paused = paused)
+        if (paused) {
+            renderStaticFrameOnce = true
+            postFrame()
+        }
+    }
+
+    private fun ensureTrackScene() {
+        if (showingTrack) return
         val road = trackRoad ?: TrackRoad(engine, scene, assets, assetLoader, resourceLoader).also {
             trackRoad = it
         }
@@ -237,20 +275,44 @@ internal class ModelPreviewRenderer(
         }
         showModel(PreviewModel.RIGGED_RUNNER)
         setTrackEnvironment(true)
-        resetRun()
         road.show()
         city.show()
         obstacles.show()
         coins.show()
     }
 
-    fun retryRun(): Boolean {
-        if (closed || !showingTrack || !active || !resultReady) return false
-        resetRun()
+    fun startNewRun(): Boolean {
+        if (closed || !showingTrack || !active) return false
+        showingMenuAtStart = false
+        gameplayPaused = false
+        renderStaticFrameOnce = false
+        resetRun(startClip = RunnerClip.RUN, paused = false)
         return true
     }
 
-    private fun resetRun() {
+    fun setGameplayPaused(paused: Boolean) {
+        if (closed || !showingTrack) return
+        if (gameplayPaused == paused) return
+        gameplayPaused = paused
+        if (paused) {
+            trackAnimation?.playback?.paused = true
+            stopFrames()
+            renderStaticFrameOnce = true
+            postFrame()
+        } else if (!resultReady) {
+            renderStaticFrameOnce = false
+            resetFrameClocks()
+            trackAnimation?.playback?.paused = !active
+            postFrame()
+        }
+    }
+
+    fun retryRun(): Boolean {
+        if (!resultReady) return false
+        return startNewRun()
+    }
+
+    private fun resetRun(startClip: RunnerClip = RunnerClip.RUN, paused: Boolean = !active) {
         trackRun.reset()
         trackCoins?.reset()
         resultReady = false
@@ -265,8 +327,12 @@ internal class ModelPreviewRenderer(
         }
         updateTrackTransforms()
         if (debugBoundsEnabled) collisionDebugOverlay?.show()
-        trackAnimation?.reset(RunnerClip.RUN, paused = !active)
-        restartFrames()
+        trackAnimation?.reset(startClip, paused = paused || !active)
+        if (paused) {
+            stopFrames()
+        } else {
+            restartFrames()
+        }
     }
 
     fun setDebugCollisionBoundsEnabled(enabled: Boolean) {
@@ -285,24 +351,28 @@ internal class ModelPreviewRenderer(
     }
 
     fun requestLaneMove(direction: LaneDirection): Boolean {
-        if (closed || !showingTrack || !active) return false
+        if (closed || !showingTrack || !active || gameplayPaused || resultReady) return false
         return trackRun.requestLaneMove(direction)
     }
 
     fun requestJump(): Boolean {
-        if (closed || !showingTrack || !active) return false
+        if (closed || !showingTrack || !active || gameplayPaused || resultReady) return false
         return trackRun.requestJump()
     }
 
     fun requestSlide(): Boolean {
-        if (closed || !showingTrack || !active) return false
+        if (closed || !showingTrack || !active || gameplayPaused || resultReady) return false
         return trackRun.requestSlide()
     }
 
     fun resume() {
         if (closed) return
         active = true
-        currentRunnerAnimation?.playback?.paused = false
+        if (showingTrack && (gameplayPaused || resultReady)) {
+            renderStaticFrameOnce = true
+        } else {
+            currentRunnerAnimation?.playback?.paused = false
+        }
         postFrame()
     }
 
@@ -603,6 +673,7 @@ internal class ModelPreviewRenderer(
 
     private fun postFrame() {
         if (!active || swapChain == null || viewportAspect <= 0.0 || visibleModel == null || framePosted) return
+        if (showingTrack && gameplayPaused && !renderStaticFrameOnce) return
         framePosted = true
         choreographer.postFrameCallback(frameCallback)
     }
@@ -612,15 +683,31 @@ internal class ModelPreviewRenderer(
         val surface = swapChain ?: return
         val model = visibleModel ?: return
         if (!active || viewportAspect <= 0.0) return
-        postFrame()
+        val staticOnly = showingTrack && gameplayPaused
+        if (staticOnly) {
+            renderStaticFrameOnce = false
+        } else {
+            postFrame()
+        }
         if (!uiHelper.isReadyToRender) {
             resetFrameClocks()
             return
         }
 
+        val runner = currentRunnerAnimation
+        if (staticOnly) {
+            val submitted = renderer.beginFrame(surface, frameTimeNanos)
+            if (submitted) {
+                if (trackTransformsDirty) updateTrackTransforms()
+                runner?.apply()
+                renderer.render(view)
+                renderer.endFrame()
+            }
+            return
+        }
+
         val elapsedNanos = if (lastFrameNanos == 0L) 0L else frameTimeNanos - lastFrameNanos
         lastFrameNanos = frameTimeNanos
-        val runner = currentRunnerAnimation
         val impactComplete = if (showingTrack) {
             advanceTrackFrame(frameTimeNanos, elapsedNanos)
         } else {
