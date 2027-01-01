@@ -11,13 +11,18 @@ internal class JumpMovement {
 
     private var flightNanos = 0L
     private var stepHeightMeters = 0.0
-    private var verticalSpeedMetersPerSecond = 0.0
+    private var stepSpeedMetersPerSecond = 0.0
+
+    private val secondsSinceStep: Double
+        get() = (flightNanos % STEP_NANOS) / NANOS_PER_SECOND
+
+    val verticalSpeedMetersPerSecond: Double
+        get() = stepSpeedMetersPerSecond - GRAVITY_METERS_PER_SECOND_SQUARED * secondsSinceStep
 
     val heightMeters: Float
         get() {
             if (!isAirborne) return 0f
             // Sample the remainder of the current step without advancing the simulation.
-            val secondsSinceStep = (flightNanos % STEP_NANOS) / NANOS_PER_SECOND
             return heightAfter(secondsSinceStep).coerceAtLeast(0.0).toFloat()
         }
 
@@ -30,7 +35,7 @@ internal class JumpMovement {
         isAirborne = true
         flightNanos = 0L
         stepHeightMeters = 0.0
-        verticalSpeedMetersPerSecond = TAKEOFF_SPEED_METERS_PER_SECOND
+        stepSpeedMetersPerSecond = TAKEOFF_SPEED_METERS_PER_SECOND
         landingRemainderNanos = 0L
         return true
     }
@@ -45,7 +50,7 @@ internal class JumpMovement {
         if (frameNanos >= nanosUntilContact) {
             flightNanos = FLIGHT_DURATION_NANOS
             stepHeightMeters = 0.0
-            verticalSpeedMetersPerSecond = 0.0
+            stepSpeedMetersPerSecond = 0.0
             isAirborne = false
             landingRemainderNanos = frameNanos - nanosUntilContact
             return true
@@ -56,7 +61,7 @@ internal class JumpMovement {
         val steps = (flightNanos / STEP_NANOS - previousStep).toInt()
         repeat(steps) {
             stepHeightMeters = heightAfter(STEP_SECONDS)
-            verticalSpeedMetersPerSecond -= GRAVITY_METERS_PER_SECOND_SQUARED * STEP_SECONDS
+            stepSpeedMetersPerSecond -= GRAVITY_METERS_PER_SECOND_SQUARED * STEP_SECONDS
         }
         return false
     }
@@ -66,11 +71,11 @@ internal class JumpMovement {
         landingRemainderNanos = 0L
         flightNanos = 0L
         stepHeightMeters = 0.0
-        verticalSpeedMetersPerSecond = 0.0
+        stepSpeedMetersPerSecond = 0.0
     }
 
     private fun heightAfter(seconds: Double): Double =
-        stepHeightMeters + verticalSpeedMetersPerSecond * seconds -
+        stepHeightMeters + stepSpeedMetersPerSecond * seconds -
             0.5 * GRAVITY_METERS_PER_SECOND_SQUARED * seconds * seconds
 
     companion object {
@@ -84,7 +89,7 @@ internal class JumpMovement {
         private const val APEX_TIME_SECONDS = FLIGHT_DURATION_NANOS / (2 * NANOS_PER_SECOND)
 
         // At the apex the height is half of gravity times the ascent time squared.
-        private const val GRAVITY_METERS_PER_SECOND_SQUARED =
+        const val GRAVITY_METERS_PER_SECOND_SQUARED =
             2 * APEX_HEIGHT_METERS / (APEX_TIME_SECONDS * APEX_TIME_SECONDS)
         private const val TAKEOFF_SPEED_METERS_PER_SECOND = GRAVITY_METERS_PER_SECOND_SQUARED * APEX_TIME_SECONDS
 

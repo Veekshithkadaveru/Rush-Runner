@@ -121,11 +121,13 @@ internal class ModelPreviewRenderer(
     private var reportedActiveClip = initialRunnerClip
     private var appliedYaw = Float.NaN
     private var appliedX = Float.NaN
+    private var appliedZ = Float.NaN
     private var appliedBankDeg = Float.NaN
     private var appliedTurnDeg = Float.NaN
     private var appliedHeight = Float.NaN
     private var cameraX = 0f
     private var appliedCameraX = Float.NaN
+    private var appliedImpactNanos = -1L
     private var previewSkybox: Skybox? = null
     private var trackSkybox: Skybox? = null
     private var trackSkyTexture: Texture? = null
@@ -575,24 +577,33 @@ internal class ModelPreviewRenderer(
     private fun positionRunner(yaw: Float) {
         val laneMovement = trackRun.laneMovement
         val runnerMovement = trackRun.runnerMovement
+        val impact = trackRun.impact.takeIf { showingTrack }
         // This lift clears the small sole dip between the Run clip's baked contact poses.
         val x = if (showingTrack) laneMovement.currentX else 0f
         val lift = if (showingTrack) RUN_SOLE_LIFT else 0f
-        if (appliedYaw != yaw || appliedX != x || runnerMatrix[13] != lift) {
+        val z = impact?.let(::impactRecoil) ?: 0f
+        if (appliedYaw != yaw || appliedX != x || appliedZ != z || runnerMatrix[13] != lift) {
             Matrix.setRotateM(runnerMatrix, 0, yaw, 0f, 1f, 0f)
             runnerMatrix[12] = x
             runnerMatrix[13] = lift
+            runnerMatrix[14] = z
             transforms.setTransform(transforms.getInstance(runnerPivot), runnerMatrix)
             appliedYaw = yaw
             appliedX = x
+            appliedZ = z
         }
 
         // Height and lean affect the runner mesh. The shadow follows X on the ground.
         // Keep the low pose on the road while sliding and restore lane lean as the runner rises.
-        val bankFactor = if (showingTrack) laneMovement.bankFactor * runnerMovement.slideRecoveryProgress else 0f
+        val bankFade = 1f - impactEase(impact?.elapsedNanos ?: 0L, 120_000_000L)
+        val bankFactor = if (showingTrack) {
+            laneMovement.bankFactor * runnerMovement.slideRecoveryProgress * bankFade
+        } else {
+            0f
+        }
         val bankDeg = bankFactor * MAX_LANE_BANK_DEGREES
         val turnDeg = -bankFactor * MAX_LANE_TURN_DEGREES
-        val height = if (showingTrack) runnerMovement.heightMeters else 0f
+        val height = if (showingTrack) trackRun.runnerHeightMeters else 0f
         if (riggedRunnerRoot != 0 && (appliedBankDeg != bankDeg || appliedTurnDeg != turnDeg || appliedHeight != height)) {
             Matrix.setIdentityM(runnerLeanMatrix, 0)
             runnerLeanMatrix[13] = height
@@ -610,10 +621,32 @@ internal class ModelPreviewRenderer(
     }
 
     private fun updateChaseCamera() {
-        if (!showingTrack || appliedCameraX == cameraX) return
-        val eyeX = cameraX.toDouble()
-        camera.lookAt(eyeX, 2.75, 4.6, eyeX, 1.55, -6.0, 0.0, 1.0, 0.0)
+        if (!showingTrack) return
+        val impact = trackRun.impact
+        val impactNanos = impact?.elapsedNanos ?: 0L
+        if (appliedCameraX == cameraX && appliedImpactNanos == impactNanos) return
+        val kick = impactCameraKick(impactNanos)
+        val pushIn = impactEase(impactNanos, 420_000_000L)
+        val landingKick = if (impact?.wasAirborne == true) impactCameraKick(impact.groundedNanos) else 0.0
+        val orbit = impactEase(impactNanos - 80_000_000L, 420_000_000L)
+        val hurdle = impact?.obstacle?.type == ObstacleType.HURDLE
+        // Favor the side of the fall and make room when the runner is knocked toward the camera.
+        val side = if (trackAnimation?.playback?.activeClip == RunnerClip.HURDLE_HIT_LEFT) -1.0 else 1.0
+        val offsetX = side * (if (hurdle) 1.55 else 0.90) * orbit
+        val recoil = impact?.let(::impactRecoil) ?: 0f
+        val crashFollow = if (hurdle) 0f else 0.55f * orbit
+        val eyeX = cameraX.toDouble() + (trackRun.laneMovement.currentX - cameraX) * crashFollow
+        val eyeZ = 4.6 - 0.44 * pushIn - 0.45 * orbit + 0.12 * kick + 0.65 * recoil
+        val aimZ = -6.0 + 1.4 * pushIn
+        val aimY = 1.55 - 0.25 * pushIn - 1.15 * crashFollow
+        camera.lookAt(
+            eyeX + offsetX + 0.07 * kick,
+            2.75 - 0.24 * pushIn - 0.22 * orbit + 0.035 * kick - 0.10 * landingKick,
+            eyeZ,
+            eyeX + offsetX * aimZ / eyeZ, aimY, aimZ, 0.0, 1.0, 0.0,
+        )
         appliedCameraX = cameraX
+        appliedImpactNanos = impactNanos
     }
 
     private fun restartFrames() {
@@ -718,7 +751,10 @@ internal class ModelPreviewRenderer(
 
         val submitted = renderer.beginFrame(surface, frameTimeNanos)
         if (submitted) {
-            if (showingTrack && trackTransformsDirty) updateTrackTransforms()
+            if (showingTrack) {
+                if (trackTransformsDirty) updateTrackTransforms()
+                else if (trackRun.impact != null) updateRunnerAndObstacles()
+            }
             runner?.apply()
             model.coinAnimation?.apply()
             renderer.render(view)
@@ -743,7 +779,11 @@ internal class ModelPreviewRenderer(
 
     private fun advanceTrackFrame(frameTimeNanos: Long, elapsedNanos: Long): Boolean {
         val playback = trackAnimation?.playback
-        if (trackRun.result != null) return playback?.advanceTrackHit(elapsedNanos) != false
+        val impact = trackRun.impact
+        if (impact != null) {
+            if (!resultReady) impact.advance(elapsedNanos)
+            return playback?.advanceTrackHit(impact) ?: impact.hasLanded
+        }
 
         val trackStep = trackRun.advanceFrame(frameTimeNanos)
         trackCoins?.advance(trackStep)
@@ -768,19 +808,23 @@ internal class ModelPreviewRenderer(
         reportBestDistance(result.bestDistanceMeters)
         reportCoinCount(result.coinsCollected)
         reportObstacleHit(result.obstacleType)
-        playback?.startTrackHit()
-        return playback?.advanceTrackHit(0L) != false
+        playback?.startTrackHit(checkNotNull(trackRun.impact))
+        return false
     }
 
     private fun updateTrackTransforms() {
         trackRoad?.update(trackRun.track)
         trackCity?.update(trackRun.track)
-        trackObstacles?.update(trackRun.obstacles)
         trackCoins?.update(trackRun.coins)
+        updateRunnerAndObstacles()
+        trackTransformsDirty = false
+    }
+
+    private fun updateRunnerAndObstacles() {
+        trackObstacles?.update(trackRun.obstacles, trackRun.impact)
         if (debugBoundsEnabled) updateDebugOverlay()
         positionRunner(180f)
         updateChaseCamera()
-        trackTransformsDirty = false
     }
 
     private fun ensureCollisionDebugOverlay(): CollisionDebugOverlay =

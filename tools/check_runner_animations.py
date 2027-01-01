@@ -13,8 +13,9 @@ from check_victory import check_victory
 
 FPS = 30
 LOOP_CLIPS = ('Idle', 'Run')
+HURDLE_CLIPS = ('HurdleHit', 'HurdleHitLeft', 'HurdleAirHit')
 EXPECTED_CLIPS = ('Idle', 'Run', 'HeadphoneAdjust', 'LookAround', 'Stretch', 'Backflip', 'Victory',
-                  'Jump', 'Land', 'Slide', 'Hit')
+                  'Jump', 'Land', 'Slide', 'Hit', 'AirCrash', *HURDLE_CLIPS)
 CHANNEL_SIZE = {'translation': 3, 'rotation': 4, 'scale': 3}
 
 
@@ -478,23 +479,65 @@ def check_slide(asset, clip, frame_count):
           f'right sole {1000 * min(right_sole):.1f} to {1000 * max(right_sole):.1f} mm at 120 Hz')
 
 
-def check_hit(asset, clip, frame_count):
+def check_knockdown(asset, clip, frame_count):
+    airborne = clip.name == 'AirCrash'
+    source = asset.clips['Jump' if airborne else 'Run']
+    source_frame = 7 if airborne else 11
     times = [min(clip.duration, i / (4 * FPS)) for i in range(4 * frame_count + 1)]
     poses = [asset.pose(clip, time) for time in times]
-    soles = asset.sole_heights(poses)
-    require(min(y for pair in soles for y in pair) >= -.008, 'Hit: a shoe sinks below the road')
-    ground_clearance = max(abs(right) for _, right in soles)
-    require(ground_clearance <= .012, 'Hit: the right sole loses contact')
-    require(all(abs(y) <= .012 for y in soles[-1]), 'Hit: the final stance leaves a shoe off the road')
-    compression = position(poses[0]['pelvis'])[1] - position(poses[-1]['pelvis'])[1]
-    require(compression >= .10, 'Hit: the braced pose is too close to the starting height')
-    run = asset.clips['Run']
-    check_handoff('Run to Hit', asset.pose(run, 11 / FPS), poses[0])
-    for time, pose in zip(times, poses):
-        if time >= 17 / FPS:
-            check_handoff('Hit final hold', pose, poses[-1])
-    print(f'  Pelvis drop {1000 * compression:.1f} mm | '
-          f'right sole within {1000 * ground_clearance:.1f} mm of the road at 120 Hz | held finish')
+    check_handoff(f'{source.name} to {clip.name}', asset.pose(source, source_frame / FPS), poses[0])
+    floor = min(bottom for bottom, _ in asset.vertical_extents(poses))
+    require(floor >= -.008, f'{clip.name}: a mesh point sinks {1000 * -floor:.1f} mm below the road')
+
+    contact = poses[8 * 4:8 * 4 + 1] if airborne else poses[:5 * 4 + 1]
+    require(max(abs(right) for _, right in asset.sole_heights(contact)) <= .012,
+            f'{clip.name}: the near shoe misses the road at contact')
+    end = poses[-1]
+    pelvis = position(end['pelvis'])
+    chest = position(end['chest'])
+    chest_skin = multiply(end['chest'], asset.inverse_binds['chest'])
+    chest_height = min(transform_point(chest_skin, point)[1] for point in asset.bone_vertices(['chest'], .85)['chest'])
+    require(pelvis[1] <= .28 and abs(chest[1] - pelvis[1]) <= .08 and pelvis[2] - chest[2] >= .18
+            and chest_height <= .025, f'{clip.name}: the runner does not fall back onto the road')
+    for pose in poses[-25:]:
+        check_handoff(f'{clip.name} final hold', pose, end)
+    print(f'  Down on the shoulder | {1000 * chest_height:.1f} mm chest clearance | held for 0.20 s')
+
+
+def check_hurdle_trip(asset, clip, frame_count):
+    airborne = clip.name == 'HurdleAirHit'
+    mirrored = clip.name == 'HurdleHitLeft'
+    source = asset.clips['Jump' if airborne else 'Run']
+    source_frame = 7 if airborne else (2 if mirrored else 11)
+    times = [min(clip.duration, frame / (4 * FPS)) for frame in range(4 * frame_count + 1)]
+    poses = [asset.pose(clip, time) for time in times]
+    check_handoff(f'{source.name} to {clip.name}', asset.pose(source, source_frame / FPS), poses[0])
+
+    foot = 'foot.L' if mirrored else 'foot.R'
+    bracing = poses[8 * 4:16 * 4 + 1] if airborne else poses[:13 * 4 + 1]
+    plant = position(bracing[0][foot])
+    travel = max(math.dist(plant, position(pose[foot])) for pose in bracing)
+    soles = asset.sole_heights(bracing)
+    require(travel <= .004 and max(abs(pair[0 if mirrored else 1]) for pair in soles) <= .010,
+            f'{clip.name}: the support foot slides or lifts off the road')
+
+    lowest = min(bottom for bottom, _ in asset.vertical_extents(poses))
+    require(lowest >= -.006, f'{clip.name}: the mesh sinks {1000 * -lowest:.1f} mm below the road')
+    end = poses[-1]
+    pelvis = position(end['pelvis'])
+    chest = position(end['chest'])
+    chest_skin = multiply(end['chest'], asset.inverse_binds['chest'])
+    chest_height = min(transform_point(chest_skin, point)[1] for point in asset.bone_vertices(['chest'], .85)['chest'])
+    toes = asset.sole_heights([end])[0]
+    ankles = [position(end[f'foot.{side}'])[2] for side in 'LR']
+    require(pelvis[1] <= .17 and abs(chest[1] - pelvis[1]) <= .05 and chest_height <= .020,
+            f'{clip.name}: the torso does not settle flat on the road')
+    require(min(pelvis[2] - ankle for ankle in ankles) >= .40 and max(map(abs, toes)) <= .015,
+            f'{clip.name}: the legs do not straighten and settle behind the hips')
+    for pose in poses[-25:]:
+        check_handoff(f'{clip.name} final hold', pose, end)
+    print(f'  Planted foot travels {1000 * travel:.1f} mm before release | '
+          f'chest {1000 * chest_height:.1f} mm above road | held flat for 0.20 s')
 
 
 def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
@@ -511,7 +554,11 @@ def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
         'Jump': (.60, .60),
         'Land': (.20, .20),
         'Slide': (.80, .80),
-        'Hit': (20 / FPS, 20 / FPS),
+        'Hit': (32 / FPS, 32 / FPS),
+        'AirCrash': (35 / FPS, 35 / FPS),
+        'HurdleHit': (40 / FPS, 40 / FPS),
+        'HurdleHitLeft': (40 / FPS, 40 / FPS),
+        'HurdleAirHit': (43 / FPS, 43 / FPS),
     }
     for clip in asset.clips.values():
         frame_count = round(clip.duration * FPS)
@@ -530,7 +577,14 @@ def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
             require(math.dist(position(root), position(pose['root'])) <= .0001
                     and rotation_delta(root, pose['root']) <= .05, f'{clip.name}: root moves')
         start, end = (position(asset.pose(clip, time)['pelvis']) for time in (0, clip.duration))
-        require(math.hypot(start[0] - end[0], start[2] - end[2]) <= .0001, f'{clip.name}: horizontal drift')
+        if clip.name in HURDLE_CLIPS:
+            pelvis_travel_limit = .46
+        elif clip.name in ('Hit', 'AirCrash'):
+            pelvis_travel_limit = .37
+        else:
+            pelvis_travel_limit = .0001
+        require(math.hypot(start[0] - end[0], start[2] - end[2]) <= pelvis_travel_limit,
+                f'{clip.name}: horizontal drift')
         print(f'PASS | {clip.name} | {clip.duration:.3f} s | {frame_count} intervals at {FPS} fps | fixed root')
         if clip.name in LOOP_CLIPS:
             check_loop(clip, samples[::2])
@@ -551,8 +605,10 @@ def check(path, expected=EXPECTED_CLIPS, *, static=STATIC):
             check_jump_land(asset, clip, frame_count)
         elif clip.name == 'Slide':
             check_slide(asset, clip, frame_count)
-        elif clip.name == 'Hit':
-            check_hit(asset, clip, frame_count)
+        elif clip.name in ('Hit', 'AirCrash'):
+            check_knockdown(asset, clip, frame_count)
+        elif clip.name in HURDLE_CLIPS:
+            check_hurdle_trip(asset, clip, frame_count)
     return asset
 
 

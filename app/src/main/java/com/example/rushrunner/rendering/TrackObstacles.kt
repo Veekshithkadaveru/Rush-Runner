@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import android.opengl.Matrix
 import com.example.rushrunner.gameplay.ObstacleInstance
 import com.example.rushrunner.gameplay.ObstacleType
+import com.example.rushrunner.gameplay.RunnerImpact
 import com.google.android.filament.Engine
 import com.google.android.filament.Scene
 import com.google.android.filament.gltfio.AssetLoader
@@ -28,6 +29,7 @@ internal class TrackObstacles(
     private val activeCounts = IntArray(types.size)
     private val usedCounts = IntArray(types.size)
     private val placementMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+    private val tippedMatrix = FloatArray(16)
     private var visible = false
     private var closed = false
 
@@ -99,7 +101,7 @@ internal class TrackObstacles(
         visible = false
     }
 
-    fun update(obstacles: List<ObstacleInstance>) {
+    fun update(obstacles: List<ObstacleInstance>, impact: RunnerImpact? = null) {
         if (closed) return
         usedCounts.fill(0)
         transforms.openLocalTransformTransaction()
@@ -114,9 +116,14 @@ internal class TrackObstacles(
                     "Not enough pooled instances for ${obstacle.type}: need ${slot + 1}, have ${roots.size}"
                 }
                 usedCounts[typeOrdinal] = slot + 1
-                placementMatrix[12] = obstacle.laneX
-                placementMatrix[14] = obstacle.z
-                transforms.setTransform(transforms.getInstance(roots[slot]), placementMatrix)
+                val matrix = if (impact != null && obstacle === impact.obstacle && obstacle.type == ObstacleType.HURDLE) {
+                    tipHurdle(obstacle, impact.elapsedNanos)
+                } else {
+                    placementMatrix[12] = obstacle.laneX
+                    placementMatrix[14] = obstacle.z
+                    placementMatrix
+                }
+                transforms.setTransform(transforms.getInstance(roots[slot]), matrix)
             }
         } finally {
             transforms.commitLocalTransformTransaction()
@@ -133,6 +140,19 @@ internal class TrackObstacles(
             }
             activeCounts[typeOrdinal] = current
         }
+    }
+
+    private fun tipHurdle(obstacle: ObstacleInstance, elapsedNanos: Long): FloatArray {
+        val tip = impactEase(elapsedNanos, 290_000_000L)
+        val bounce = impactEase(elapsedNanos - 290_000_000L, 70_000_000L) *
+            (1f - impactEase(elapsedNanos - 360_000_000L, 150_000_000L))
+        val edge = obstacle.type.halfDepthMeters
+        // Pivot on the foot furthest down the road so the frame can hit the asphalt flat.
+        Matrix.setRotateM(tippedMatrix, 0, -90f * tip + 8f * bounce, 1f, 0f, 0f)
+        tippedMatrix[12] = obstacle.laneX
+        tippedMatrix[14] = obstacle.z - edge - 0.32f * tip
+        Matrix.translateM(tippedMatrix, 0, 0f, 0f, edge)
+        return tippedMatrix
     }
 
     override fun close() {
