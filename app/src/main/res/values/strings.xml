@@ -13,6 +13,10 @@
     <string name="gesture_guide_lanes">Swipe ← / → to switch lanes</string>
     <string name="gesture_guide_jump">Swipe ↑ to jump hurdles</string>
     <string name="gesture_guide_slide">Swipe ↓ to slide under bars</string>
+    <string name="sound_on">Sound: On</string>
+    <string name="sound_off">Sound: Off</string>
+    <string name="vibration_on">Vibration: On</string>
+    <string name="vibration_off">Vibration: Off</string>
     <string name="gesture_pill_lanes">Lanes</string>
     <string name="gesture_pill_jump">Jump</string>
     <string name="gesture_pill_slide">Slide</string>
